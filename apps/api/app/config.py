@@ -6,6 +6,12 @@ from functools import lru_cache
 log = logging.getLogger("fieldpulse.config")
 
 def normalize_database_url(url: str) -> str:
+    # Neon/Supabase URLs carry libpq params asyncpg rejects; strip + use ssl arg.
+    if "sslmode=" in url or "channel_binding=" in url:
+        from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+        parts = urlsplit(url)
+        q = [(k, v) for k, v in parse_qsl(parts.query) if k not in ("sslmode", "channel_binding")]
+        url = urlunsplit(parts._replace(query=urlencode(q)))
     if url.startswith("postgres://"):
         url = "postgresql+asyncpg://" + url[len("postgres://"):]
     elif url.startswith("postgresql://"):
@@ -35,6 +41,13 @@ class Settings:
         origins = ["http://localhost:3000", "http://127.0.0.1:3000", self.app_url.rstrip("/")]
         origins += [o.rstrip("/") for o in self.cors_origins_extra if o]
         return list(dict.fromkeys(origins))
+    @property
+    def db_connect_args(self) -> dict:
+        if self.database_url.startswith("sqlite"):
+            return {"check_same_thread": False}
+        if "neon.tech" in self.database_url or "supabase" in self.database_url:
+            return {"ssl": True}
+        return {}
     @property
     def billing_configured(self) -> bool:
         return bool(self.stripe_secret_key)
