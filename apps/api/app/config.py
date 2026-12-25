@@ -1,0 +1,69 @@
+"""Environment-driven settings (see packages/contracts/CONTRACTS.md)."""
+from __future__ import annotations
+import logging, os
+from dataclasses import dataclass, field
+from functools import lru_cache
+log = logging.getLogger("fieldpulse.config")
+
+def normalize_database_url(url: str) -> str:
+    if url.startswith("postgres://"):
+        url = "postgresql+asyncpg://" + url[len("postgres://"):]
+    elif url.startswith("postgresql://"):
+        url = "postgresql+asyncpg://" + url[len("postgresql://"):]
+    elif url.startswith("sqlite://") and "+aiosqlite" not in url:
+        url = "sqlite+aiosqlite://" + url[len("sqlite://"):]
+    return url
+
+@dataclass(frozen=True)
+class Settings:
+    database_url: str = "sqlite+aiosqlite:///./fieldpulse.db"
+    redis_url: str = "memory://"
+    jwt_secret: str = "dev-insecure-secret-change-me"
+    jwt_access_minutes: int = 60
+    jwt_refresh_days: int = 30
+    cors_origins_extra: tuple[str, ...] = field(default_factory=tuple)
+    stripe_secret_key: str = ""
+    stripe_webhook_secret: str = ""
+    stripe_prices: tuple[tuple[str, str], ...] = ()
+    bundle_signing_private_key: str = ""
+    ingest_signing_secret: str = ""
+    app_url: str = "http://localhost:3000"
+    port: int = 8000
+    version: str = "1.0.0"
+    @property
+    def cors_origins(self) -> list[str]:
+        origins = ["http://localhost:3000", "http://127.0.0.1:3000", self.app_url.rstrip("/")]
+        origins += [o.rstrip("/") for o in self.cors_origins_extra if o]
+        return list(dict.fromkeys(origins))
+    @property
+    def billing_configured(self) -> bool:
+        return bool(self.stripe_secret_key)
+    def stripe_price(self, plan: str) -> str:
+        return dict(self.stripe_prices).get(plan, "")
+
+def _load() -> Settings:
+    env = os.environ
+    jwt_secret = env.get("JWT_SECRET", "")
+    if not jwt_secret:
+        log.warning("JWT_SECRET unset — using insecure dev secret. Set JWT_SECRET in production.")
+        jwt_secret = "dev-insecure-secret-change-me"
+    return Settings(
+        database_url=normalize_database_url(env.get("DATABASE_URL", "sqlite+aiosqlite:///./fieldpulse.db")),
+        redis_url=env.get("REDIS_URL", "memory://") or "memory://",
+        jwt_secret=jwt_secret,
+        jwt_access_minutes=int(env.get("JWT_ACCESS_MINUTES", "60")),
+        jwt_refresh_days=int(env.get("JWT_REFRESH_DAYS", "30")),
+        cors_origins_extra=tuple(o.strip() for o in env.get("CORS_ORIGINS", "").split(",") if o.strip()),
+        stripe_secret_key=env.get("STRIPE_SECRET_KEY", ""),
+        stripe_webhook_secret=env.get("STRIPE_WEBHOOK_SECRET", ""),
+        stripe_prices=tuple((p, env.get(f"STRIPE_PRICE_{p.upper()}", "")) for p in ("starter", "growth", "enterprise")),
+        bundle_signing_private_key=env.get("BUNDLE_SIGNING_PRIVATE_KEY", ""),
+        ingest_signing_secret=env.get("INGEST_SIGNING_SECRET", ""),
+        app_url=env.get("APP_URL", env.get("RENDER_EXTERNAL_URL", "http://localhost:3000")),
+        port=int(env.get("PORT", "8000")),
+    )
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    return _load()
+settings = get_settings()

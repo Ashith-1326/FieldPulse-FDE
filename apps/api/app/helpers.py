@@ -1,0 +1,188 @@
+"""Plans, errors, serializers, SLA math, audit, usage, drift sweep."""
+from __future__ import annotations
+from datetime import datetime, timedelta, timezone
+from fastapi import HTTPException
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+from app.models import (AuditLog, Deployment, DeploymentTransition, Environment, Incident,
+                        Membership, Org, Runbook, TelemetryEvent, User, utcnow)
+
+PLANS = [
+    {"key": "starter", "name": "Starter", "price_usd_month": 49, "seats": 3, "environments": 3, "telemetry_events": 10000},
+    {"key": "growth", "name": "Growth", "price_usd_month": 199, "seats": 10, "environments": 15, "telemetry_events": 100000},
+    {"key": "enterprise", "name": "Enterprise", "price_usd_month": 799, "seats": 50, "environments": 100, "telemetry_events": 1000000},
+]
+PLAN_MAP = {p["key"]: p for p in PLANS}
+ROLES = ("owner", "fde", "client_admin", "viewer")
+WRITE_ROLES = ("owner", "fde", "client_admin")
+APPROVE_ROLES = ("owner", "fde")
+SEV_SLA_HOURS = {"sev1": 1, "sev2": 4, "sev3": 24, "sev4": 72}
+
+class ApiError(HTTPException):
+    def __init__(self, status: int, detail: str, code: str | None = None):
+        super().__init__(status_code=status, detail=detail)
+        self.code = code
+
+def iso(dt: datetime | None) -> str | None:
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc).isoformat()
+
+def audit(session: AsyncSession, org_id: str, actor: str, action: str,
+          entity_type: str, entity_id: str = "", detail: str = "") -> None:
+    session.add(AuditLog(org_id=org_id, actor_email=actor, action=action,
+                         entity_type=entity_type, entity_id=str(entity_id), detail=detail))
+
+def user_out(u: User) -> dict:
+    return {"id": u.id, "email": u.email, "created_at": iso(u.created_at)}
+def org_out(o: Org) -> dict:
+    return {"id": o.id, "name": o.name, "slug": o.slug, "plan": o.plan,
+            "sandbox": o.sandbox, "created_at": iso(o.created_at)}
+
+async def env_sla(session: AsyncSession, env: Environment, days: int = 7) -> tuple[float, float]:
+    """(uptime_pct, burn_rate) from telemetry error rate vs SLA target over window."""
+    since = utcnow() - timedelta(days=days)
+    # count errors separately: sum(boolean) is not dialect-portable
+    total = (await session.execute(select(func.count()).where(
+        TelemetryEvent.environment_id == env.id, TelemetryEvent.received_at >= since))).scalar_one()
+    errors = (await session.execute(select(func.count()).where(
+        TelemetryEvent.environment_id == env.id, TelemetryEvent.received_at >= since,
+        TelemetryEvent.error.is_(True)))).scalar_one()
+    if not total:
+        return 100.0, 0.0
+    error_rate = errors / total
+    budget = max(1e-9, 1.0 - env.sla_target_pct / 100.0)
+    return round(100.0 * (1 - error_rate), 3), round(error_rate / budget, 3)
+
+async def env_out(session: AsyncSession, env: Environment) -> dict:
+    uptime, burn = await env_sla(session, env)
+    return {"id": env.id, "name": env.name, "client_name": env.client_name, "kind": env.kind,
+            "connector_type": env.connector_type, "connector_endpoint": env.connector_endpoint,
+            "connector_secret_masked": ("••••" + env.connector_secret[-4:]) if env.connector_secret else "",
+            "current_version": env.current_version, "desired_version": env.desired_version,
+            "status": env.status, "last_heartbeat_at": iso(env.last_heartbeat_at),
+            "sla_target_pct": env.sla_target_pct, "uptime_pct": uptime, "burn_rate": burn,
+            "created_at": iso(env.created_at)}
+
+def telemetry_out(t: TelemetryEvent) -> dict:
+    return {"id": t.id, "environment_id": t.environment_id, "kind": t.kind,
+            "latency_ms": t.latency_ms, "error": t.error, "message": t.message,
+            "received_at": iso(t.received_at), "event_id": t.event_id}
+
+def runbook_out(r: Runbook) -> dict:
+    return {"id": r.id, "name": r.name, "description": r.description, "steps": r.steps or [],
+            "created_at": iso(r.created_at)}
+
+async def deployment_out(session: AsyncSession, d: Deployment) -> dict:
+    env = await session.get(Environment, d.environment_id)
+    rb = await session.get(Runbook, d.runbook_id) if d.runbook_id else None
+    transitions = (await session.execute(select(DeploymentTransition)
+        .where(DeploymentTransition.deployment_id == d.id)
+        .order_by(DeploymentTransition.at))).scalars().all()
+    return {"id": d.id, "environment_id": d.environment_id,
+            "environment_name": env.name if env else "", "runbook_id": d.runbook_id,
+            "runbook_name": rb.name if rb else "", "from_version": d.from_version,
+            "to_version": d.to_version, "state": d.state, "created_by": d.created_by,
+            "approved_by": d.approved_by, "approval_reason": d.approval_reason,
+            "dry_run_diff": d.dry_run_diff or [],
+            "transitions": [{"from_state": t.from_state, "to_state": t.to_state, "actor": t.actor,
+                             "reason": t.reason, "at": iso(t.at)} for t in transitions],
+            "created_at": iso(d.created_at), "updated_at": iso(d.updated_at)}
+
+async def incident_out(session: AsyncSession, i: Incident) -> dict:
+    env = await session.get(Environment, i.environment_id) if i.environment_id else None
+    assignee = await session.get(User, i.assignee_id) if i.assignee_id else None
+    return {"id": i.id, "environment_id": i.environment_id,
+            "environment_name": env.name if env else "", "severity": i.severity,
+            "source": i.source, "title": i.title, "detail": i.detail, "status": i.status,
+            "assignee_id": i.assignee_id, "assignee_email": assignee.email if assignee else None,
+            "sla_deadline_at": iso(i.sla_deadline_at), "created_at": iso(i.created_at),
+            "acknowledged_at": iso(i.acknowledged_at), "resolved_at": iso(i.resolved_at)}
+
+def audit_out(a: AuditLog) -> dict:
+    return {"id": a.id, "actor_email": a.actor_email, "action": a.action,
+            "entity_type": a.entity_type, "entity_id": a.entity_id, "detail": a.detail,
+            "created_at": iso(a.created_at)}
+
+async def usage_out(session: AsyncSession, org: Org) -> dict:
+    plan = PLAN_MAP.get(org.plan, PLANS[0])
+    month_start = utcnow().replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    seats = (await session.execute(select(func.count()).where(Membership.org_id == org.id))).scalar_one()
+    envs = (await session.execute(select(func.count()).where(Environment.org_id == org.id))).scalar_one()
+    telemetry = (await session.execute(select(func.count()).where(
+        TelemetryEvent.org_id == org.id, TelemetryEvent.received_at >= month_start))).scalar_one()
+    return {"seats": seats, "seat_quota": plan["seats"], "environments": envs,
+            "environment_quota": plan["environments"], "telemetry_events": telemetry,
+            "telemetry_quota": plan["telemetry_events"], "plan": org.plan,
+            "overage": {"seats": max(0, seats - plan["seats"]),
+                        "environments": max(0, envs - plan["environments"]),
+                        "telemetry_events": max(0, telemetry - plan["telemetry_events"])}}
+
+async def telemetry_series(session: AsyncSession, org_id: str,
+                           environment_id: str | None = None, days: int = 7) -> list[dict]:
+    since = (utcnow() - timedelta(days=days - 1)).replace(hour=0, minute=0, second=0, microsecond=0)
+    q = select(TelemetryEvent).where(TelemetryEvent.org_id == org_id, TelemetryEvent.received_at >= since)
+    if environment_id:
+        q = q.where(TelemetryEvent.environment_id == environment_id)
+    events = (await session.execute(q)).scalars().all()
+    buckets: dict[str, dict] = {}
+    for i in range(days):
+        day = (since + timedelta(days=i)).date().isoformat()
+        buckets[day] = {"ts": day, "events": 0, "errors": 0, "_lat": 0.0, "_lat_n": 0}
+    for e in events:
+        ts = e.received_at if e.received_at.tzinfo else e.received_at.replace(tzinfo=timezone.utc)
+        b = buckets.get(ts.date().isoformat())
+        if b is None:
+            continue
+        b["events"] += 1
+        b["errors"] += 1 if e.error else 0
+        if e.latency_ms is not None:
+            b["_lat"] += e.latency_ms; b["_lat_n"] += 1
+    out = []
+    for b in buckets.values():
+        out.append({"ts": b["ts"], "events": b["events"], "errors": b["errors"],
+                    "avg_latency_ms": round(b["_lat"] / b["_lat_n"], 1) if b["_lat_n"] else 0})
+    return out
+
+def new_incident(org_id: str, environment_id: str | None, severity: str, source: str,
+                 title: str, detail: str = "", external_event_id: str | None = None) -> Incident:
+    return Incident(org_id=org_id, environment_id=environment_id, severity=severity, source=source,
+                    title=title, detail=detail, status="open", external_event_id=external_event_id,
+                    sla_deadline_at=utcnow() + timedelta(hours=SEV_SLA_HOURS.get(severity, 24)))
+
+async def sweep_org(session: AsyncSession, org_id: str, actor: str = "system") -> list[Incident]:
+    """Drift detection: stale heartbeat (>10m prod) / burn_rate>2. Deduped open per env+source."""
+    created: list[Incident] = []
+    envs = (await session.execute(select(Environment).where(Environment.org_id == org_id))).scalars().all()
+    now = utcnow()
+    for env in envs:
+        _, burn = await env_sla(session, env)
+        reasons = []
+        stale_after = timedelta(minutes=10 if env.kind == "production" else 30)
+        hb = env.last_heartbeat_at
+        if hb is not None and hb.tzinfo is None:
+            hb = hb.replace(tzinfo=timezone.utc)
+        if hb is None or now - hb > stale_after:
+            reasons.append(("sev2" if env.kind == "production" else "sev3",
+                            f"Stale heartbeat on {env.name}",
+                            f"No heartbeat since {iso(hb) or 'never'} (threshold {int(stale_after.total_seconds()//60)}m)."))
+            env.status = "down" if env.kind == "production" else "degraded"
+        if burn > 2:
+            reasons.append(("sev2", f"Error budget burn on {env.name}",
+                            f"Burn rate {burn} vs SLA target {env.sla_target_pct}% over 7d."))
+            if env.status == "healthy":
+                env.status = "degraded"
+        for severity, title, detail in reasons:
+            existing = (await session.execute(select(Incident).where(
+                Incident.org_id == org_id, Incident.environment_id == env.id,
+                Incident.source == "drift", Incident.title == title,
+                Incident.status.in_(("open", "acknowledged"))))).scalars().first()
+            if existing:
+                continue
+            inc = new_incident(org_id, env.id, severity, "drift", title, detail)
+            session.add(inc); created.append(inc)
+            audit(session, org_id, actor, "incident.created", "incident", "", title)
+    await session.flush()
+    return created
