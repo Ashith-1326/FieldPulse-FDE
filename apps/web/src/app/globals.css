@@ -29,6 +29,21 @@ input:focus-visible, select:focus-visible, textarea:focus-visible, button:focus-
   box-shadow: 0 0 0 3px rgba(37,99,235,.28); border-color: #2563eb;
 }
 ::selection { background: rgba(37,99,235,.18); }
+/* Ambient aurora: transform-only drift of static radial blobs (GPU). */
+@keyframes fp-drift {
+  from { transform: translate3d(0, 0, 0) scale(1); }
+  to { transform: translate3d(56px, 34px, 0) scale(1.12); }
+}
+/* Cursor spotlight border/glow via --mx/--my (rAF-throttled in JS). */
+.fp-spotlight { position: relative; }
+.fp-spotlight::after {
+  content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
+  background: radial-gradient(240px circle at var(--mx, 50%) var(--my, 50%), rgba(37,99,235,.10), transparent 65%);
+  opacity: 0; transition: opacity .25s ease;
+}
+.fp-spotlight:hover::after { opacity: 1; }
+tr.fp-spotlight::after { border-radius: 0; }
+[data-motion="reduced"] .fp-spotlight::after { display: none; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; scroll-behavior: auto !important; }
 }

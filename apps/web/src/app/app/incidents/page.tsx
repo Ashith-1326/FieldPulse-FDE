@@ -5,7 +5,49 @@ import { api, errMsg, patch, post } from "@/lib/api";
 import { canWrite, useAuth } from "@/lib/auth-store";
 import { countdown, fmtDate } from "@/lib/format";
 import type { Environment, Incident, Member } from "@/lib/types";
+import { AnimatePresence, motion } from "framer-motion";
 import { Badge, Btn, Card, Empty, ErrorBox, Field, Skeleton, cx, inputCls, tableCls, tdCls, thCls } from "@/components/ui";
+import { Segmented, SlaRing, useMotion, useSpotlight } from "@/components/motion";
+import type { Incident as IncidentT } from "@/lib/types";
+
+function IncidentRow({ i, now, role, members, exiting, onUpdate, onResolve }: {
+  i: IncidentT; now: number; role: string | null; members: { user_id: string; email: string }[] | undefined;
+  exiting: boolean;
+  onUpdate: (id: string, body: Record<string, unknown>) => void;
+  onResolve: (id: string) => void;
+}) {
+  const { ref, onMouseMove } = useSpotlight<HTMLTableRowElement>();
+  const { reduced } = useMotion();
+  const cd = countdown(i.sla_deadline_at, now);
+  const closed = i.status === "resolved";
+  return (
+    <motion.tr ref={ref} onMouseMove={onMouseMove} layout={!reduced}
+      className="fp-spotlight hover:bg-canvas"
+      initial={{ opacity: 0, y: reduced ? 0 : 6 }} animate={{ opacity: 1, y: 0, x: exiting && !reduced ? 48 : 0 }}
+      exit={{ opacity: 0, x: reduced ? 0 : 64 }} transition={{ duration: reduced ? 0 : 0.28, ease: "easeOut" }}>
+      <td className={tdCls}><p className="font-medium text-ink">{i.title}</p>
+        <p className="text-xs text-muted">{i.source} · {fmtDate(i.created_at)}{i.detail ? ` · ${i.detail}` : ""}</p></td>
+      <td className={tdCls}><Badge value={i.severity} /></td>
+      <td className={tdCls}><Badge value={i.status} /></td>
+      <td className={tdCls}>{i.environment_name ?? "—"}</td>
+      <td className={tdCls}>{closed ? <span className="text-xs text-muted">resolved {fmtDate(i.resolved_at)}</span>
+        : <span className="flex items-center gap-2"><SlaRing createdAt={i.created_at} deadlineAt={i.sla_deadline_at} now={now} />
+            <span className={cx("mono text-xs", cd.overdue ? "font-semibold text-rose" : "text-muted")}>{cd.label}
+              <span className="block">{fmtDate(i.sla_deadline_at)}</span></span></span>}</td>
+      <td className={tdCls}>{canWrite(role as never)
+        ? <select aria-label={`Assign ${i.title}`} className="rounded-lg border border-line bg-white px-2 py-1.5 text-xs"
+            value={i.assignee_id ?? ""} onChange={(e) => onUpdate(i.id, { assignee_id: e.target.value || null })}>
+            <option value="">Unassigned</option>
+            {(members ?? []).map((m) => <option key={m.user_id} value={m.user_id}>{m.email}</option>)}
+          </select>
+        : <span className="text-xs text-muted">{i.assignee_email ?? "Unassigned"}</span>}</td>
+      <td className={tdCls}>{canWrite(role as never) && !closed && <div className="flex gap-1.5">
+        {i.status === "open" && <Btn variant="soft" onClick={() => onUpdate(i.id, { status: "acknowledged" })}>Acknowledge</Btn>}
+        <Btn variant="ghost" onClick={() => onResolve(i.id)}>Resolve</Btn>
+      </div>}</td>
+    </motion.tr>
+  );
+}
 
 export default function IncidentsPage() {
   const qc = useQueryClient();
@@ -15,6 +57,8 @@ export default function IncidentsPage() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [now, setNow] = useState(() => Date.now());
+  const [exiting, setExiting] = useState<string | null>(null);
+  const { reduced } = useMotion();
   const [form, setForm] = useState({ environment_id: "", severity: "sev3", title: "", detail: "" });
   useEffect(() => { const t = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(t); }, []);
   const params = new URLSearchParams();
@@ -68,16 +112,13 @@ export default function IncidentsPage() {
       <Field label="Detail"><input className={inputCls} value={form.detail} onChange={(e) => setForm((f) => ({ ...f, detail: e.target.value }))} placeholder="What is happening and who is affected" /></Field>
       <div className="sm:col-span-2"><Btn type="submit" disabled={create.isPending}>{create.isPending ? "Reporting…" : "Report incident"}</Btn></div>
     </form></Card>}
-    <div className="flex flex-wrap gap-2" role="group" aria-label="Incident filters">
-      {["", "sev1", "sev2", "sev3", "sev4"].map((s) => (
-        <button key={s || "all-sev"} onClick={() => setSeverity(s)} aria-pressed={severity === s}
-          className={cx("rounded-full border px-3 py-1 text-xs font-medium", severity === s ? "border-cobalt bg-cobalt/10 text-cobalt" : "border-line bg-white text-muted")}>
-          {s || "All severities"}</button>))}
-      <span className="mx-1 hidden h-6 w-px bg-line sm:block" />
-      {["", "open", "acknowledged", "resolved"].map((s) => (
-        <button key={s || "all-status"} onClick={() => setStatus(s)} aria-pressed={status === s}
-          className={cx("rounded-full border px-3 py-1 text-xs font-medium", status === s ? "border-cobalt bg-cobalt/10 text-cobalt" : "border-line bg-white text-muted")}>
-          {s || "All statuses"}</button>))}
+    <div className="flex flex-wrap items-center gap-2" aria-label="Incident filters">
+      <Segmented id="inc-severity" label="Filter by severity" value={severity || "all"}
+        onChange={(v) => setSeverity(v === "all" ? "" : v)}
+        options={[{ value: "all", label: "All severities" }, ...["sev1", "sev2", "sev3", "sev4"].map((s) => ({ value: s, label: s }))]} />
+      <Segmented id="inc-status" label="Filter by status" value={status || "all"}
+        onChange={(v) => setStatus(v === "all" ? "" : v)}
+        options={[{ value: "all", label: "All statuses" }, ...["open", "acknowledged", "resolved"].map((s) => ({ value: s, label: s }))]} />
     </div>
     <Card>
       {q.isPending ? <Skeleton rows={5} /> : q.isError ? <div className="p-5"><ErrorBox error={q.error} retry={() => q.refetch()} /></div>
@@ -87,31 +128,18 @@ export default function IncidentsPage() {
             <thead><tr className="border-b border-line">
               {["Incident", "Severity", "Status", "Environment", "SLA deadline", "Assignee", "Actions"].map((h) => <th key={h} className={thCls}>{h}</th>)}
             </tr></thead>
-            <tbody className="divide-y divide-line">{q.data.map((i) => {
-              const cd = countdown(i.sla_deadline_at, now);
-              const closed = i.status === "resolved";
-              return <tr key={i.id} className="hover:bg-canvas">
-                <td className={tdCls}><p className="font-medium text-ink">{i.title}</p>
-                  <p className="text-xs text-muted">{i.source} · {fmtDate(i.created_at)}{i.detail ? ` · ${i.detail}` : ""}</p></td>
-                <td className={tdCls}><Badge value={i.severity} /></td>
-                <td className={tdCls}><Badge value={i.status} /></td>
-                <td className={tdCls}>{i.environment_name ?? "—"}</td>
-                <td className={tdCls}>{closed ? <span className="text-xs text-muted">resolved {fmtDate(i.resolved_at)}</span>
-                  : <span className={cx("mono text-xs", cd.overdue ? "font-semibold text-rose" : "text-muted")}>{cd.label}
-                      <span className="block">{fmtDate(i.sla_deadline_at)}</span></span>}</td>
-                <td className={tdCls}>{canWrite(role)
-                  ? <select aria-label={`Assign ${i.title}`} className="rounded-lg border border-line bg-white px-2 py-1.5 text-xs"
-                      value={i.assignee_id ?? ""} onChange={(e) => update.mutate({ id: i.id, body: { assignee_id: e.target.value || null } })}>
-                      <option value="">Unassigned</option>
-                      {(members.data ?? []).map((m) => <option key={m.user_id} value={m.user_id}>{m.email}</option>)}
-                    </select>
-                  : <span className="text-xs text-muted">{i.assignee_email ?? "Unassigned"}</span>}</td>
-                <td className={tdCls}>{canWrite(role) && !closed && <div className="flex gap-1.5">
-                  {i.status === "open" && <Btn variant="soft" onClick={() => update.mutate({ id: i.id, body: { status: "acknowledged" } })}>Acknowledge</Btn>}
-                  <Btn variant="ghost" onClick={() => update.mutate({ id: i.id, body: { status: "resolved" } })}>Resolve</Btn>
-                </div>}</td>
-              </tr>;
-            })}</tbody></table></div>}
+            <tbody className="divide-y divide-line"><AnimatePresence initial={false}>
+              {q.data.map((i) => (
+                <IncidentRow key={i.id} i={i} now={now} role={role} members={members.data}
+                  exiting={exiting === i.id}
+                  onUpdate={(id, body) => update.mutate({ id, body })}
+                  onResolve={(id) => {
+                    if (reduced) { update.mutate({ id, body: { status: "resolved" } }); return; }
+                    setExiting(id);
+                    setTimeout(() => { update.mutate({ id, body: { status: "resolved" } }); setExiting(null); }, 240);
+                  }} />
+              ))}
+            </AnimatePresence></tbody></table></div>}
     </Card>
   </div>;
 }

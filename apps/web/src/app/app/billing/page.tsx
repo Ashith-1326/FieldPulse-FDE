@@ -5,7 +5,9 @@ import { ApiError, api, errMsg, post, put } from "@/lib/api";
 import { canApprove, useAuth } from "@/lib/auth-store";
 import { fmtDay, inr, inrPaise, num } from "@/lib/format";
 import type { Billing } from "@/lib/types";
-import { Badge, Btn, Card, CardHead, ConfirmModal, Empty, ErrorBox, Meter, Skeleton, cx, tableCls, tdCls, thCls } from "@/components/ui";
+import { motion } from "framer-motion";
+import { Badge, Btn, Card, CardHead, ConfirmModal, Counter, Empty, ErrorBox, Meter, Skeleton, cx, tableCls, tdCls, thCls } from "@/components/ui";
+import { staggerChild, staggerParent, useMotion } from "@/components/motion";
 
 interface RazorpayOrder { order_id: string; amount_paise: number; currency: string; key_id: string; plan: string; name: string; description: string }
 declare global { interface Window { Razorpay?: new (opts: Record<string, unknown>) => { open: () => void } } }
@@ -21,6 +23,7 @@ function loadCheckout(): Promise<boolean> {
 }
 
 export default function BillingPage() {
+  const { reduced, spring } = useMotion();
   const qc = useQueryClient();
   const role = useAuth((s) => s.role);
   const [pending, setPending] = useState<{ plan: string; label: string } | null>(null);
@@ -95,16 +98,19 @@ export default function BillingPage() {
         Overage this period: {overage.map(([k, v]) => `${k.replaceAll("_", " ")} +${num(Number(v))}`).join(" · ")}
       </div>}
     </Card>
-    <div className="grid gap-4 md:grid-cols-3">
+    <motion.div className="grid gap-4 md:grid-cols-3" variants={staggerParent} initial="hidden" animate="show">
       {b.plans.map((p) => {
         const current = p.key === currentKey;
         const total = Math.round(p.price_paise * 1.18);
-        return <Card key={p.key} className={cx("p-5", current && "border-cobalt ring-1 ring-cobalt/30")}>
+        return <motion.div key={p.key} variants={staggerChild} layout={!reduced}
+          whileHover={reduced ? undefined : { y: -3 }} transition={spring}>
+        <Card className={cx("h-full p-5", current && "border-cobalt ring-1 ring-cobalt/30")}>
           <div className="flex items-center justify-between">
             <h3 className="text-sm font-semibold text-ink">{p.name}</h3>
-            {current && <span className="rounded-full bg-cobalt/10 px-2 py-0.5 text-[11px] font-medium text-cobalt">Current plan</span>}
+            {current && <motion.span layoutId="current-plan-pill" transition={reduced ? { duration: 0 } : spring}
+              className="rounded-full bg-cobalt/10 px-2 py-0.5 text-[11px] font-medium text-cobalt">Current plan</motion.span>}
           </div>
-          <p className="mt-3 text-3xl font-semibold text-ink">{inr(p.price_inr_month)}<span className="text-sm font-normal text-muted"> / month excl. GST</span></p>
+          <p className="mt-3 text-3xl font-semibold text-ink"><Counter value={p.price_inr_month} prefix="₹" /><span className="text-sm font-normal text-muted"> / month excl. GST</span></p>
           <p className="mt-1 text-xs text-muted">{inrPaise(total)} incl. 18% GST</p>
           <ul className="mt-3 space-y-1.5 text-[13px] text-muted">
             <li>{num(p.seats)} seats</li>
@@ -115,9 +121,9 @@ export default function BillingPage() {
             onClick={() => { setError(null); setNotice(null); setPending({ plan: p.key, label: `Pay for ${p.name} with UPI` }); }}>
             Pay with UPI / Razorpay</Btn>}
           {!canApprove(role) && <p className="mt-4 text-xs text-muted">An owner or FDE manages plan changes.</p>}
-        </Card>;
+        </Card></motion.div>;
       })}
-    </div>
+    </motion.div>
     <Card><CardHead title="GST billing profile" sub="GSTIN appears on tax invoices. State decides CGST+SGST vs IGST." />
       <div className="grid gap-4 p-5 md:grid-cols-3">
         <label className="text-xs font-medium text-muted">GSTIN (optional)
@@ -137,8 +143,10 @@ export default function BillingPage() {
       {!b.invoices.length ? <div className="p-5"><Empty title="No invoices yet" sub="Invoices appear here after the first UPI payment or billing period." /></div>
         : <div className="overflow-x-auto"><table className={tableCls}>
           <thead><tr className="border-b border-line">{["Invoice", "Total", "GST breakdown", "Status", "Period"].map((h) => <th key={h} className={thCls}>{h}</th>)}</tr></thead>
-          <tbody className="divide-y divide-line">{b.invoices.map((inv) => (
-            <tr key={inv.id} className="hover:bg-canvas">
+          <tbody className="divide-y divide-line">{b.invoices.map((inv, idx) => (
+            <motion.tr key={inv.id} className="hover:bg-canvas"
+              initial={{ opacity: 0, y: reduced ? 0 : 5 }} animate={{ opacity: 1, y: 0 }}
+              transition={{ delay: reduced ? 0 : Math.min(idx, 8) * 0.04, duration: reduced ? 0 : 0.25 }}>
               <td className={`${tdCls} mono text-xs`}>{inv.number}{inv.sandbox && <span className="ml-2"><Badge value="sandbox" label="Sandbox" /></span>}
                 {inv.gstin && <div className="mt-0.5 text-[11px] text-muted">GSTIN {inv.gstin}</div>}</td>
               <td className={`${tdCls} mono text-xs`}>{inrPaise(inv.amount_paise)}</td>
@@ -148,7 +156,7 @@ export default function BillingPage() {
                   : `CGST ${inrPaise(inv.cgst_paise)} + SGST ${inrPaise(inv.sgst_paise)}`}</td>
               <td className={tdCls}><Badge value={inv.status} /></td>
               <td className={`${tdCls} text-xs text-muted`}>{fmtDay(inv.period_start)} – {fmtDay(inv.period_end)}</td>
-            </tr>))}</tbody></table></div>}
+            </motion.tr>))}</tbody></table></div>}
     </Card>
     {pending && <ConfirmModal open title={pending.label} busy={pay.isPending}
       body="Razorpay checkout opens next — pay by UPI, card, netbanking or wallet. Amount includes 18% GST. Nothing is charged until you complete payment there."

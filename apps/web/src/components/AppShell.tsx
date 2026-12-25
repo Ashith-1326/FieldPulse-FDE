@@ -1,6 +1,6 @@
 "use client";
 import { useQuery } from "@tanstack/react-query";
-import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
+import { AnimatePresence, motion } from "framer-motion";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -8,6 +8,7 @@ import { api, tokens } from "@/lib/api";
 import { useAuth } from "@/lib/auth-store";
 import type { Deployment, Environment, Incident, Me } from "@/lib/types";
 import { Badge, cx } from "./ui";
+import { AmbientAurora, MotionToggle, useMotion } from "./motion";
 
 const NAV = [
   { href: "/app", label: "Overview", icon: "M4 13h4V4H4v9Zm6 7h4V11h-4v9Zm6 0h4V7h-4v13Z" },
@@ -48,6 +49,7 @@ function RouteProgress() {
 interface Item { id: string; group: string; label: string; hint: string; href: string }
 function CommandPalette({ open, onClose }: { open: boolean; onClose: () => void }) {
   const router = useRouter();
+  const { reduced, spring } = useMotion();
   const [q, setQ] = useState(""); const [idx, setIdx] = useState(0);
   const envs = useQuery({ queryKey: ["environments"], queryFn: () => api<Environment[]>("/environments"), enabled: open });
   const deps = useQuery({ queryKey: ["deployments", "all"], queryFn: () => api<Deployment[]>("/deployments"), enabled: open });
@@ -67,8 +69,11 @@ function CommandPalette({ open, onClose }: { open: boolean; onClose: () => void 
   if (!open) return null;
   const go = (item: Item | undefined) => { if (item) { onClose(); router.push(item.href); } };
   return <>
-    <div className="fixed inset-0 z-[70] bg-ink/35" onClick={onClose} />
-    <div className="fixed inset-x-0 top-[12vh] z-[71] mx-auto w-[min(560px,calc(100vw-2rem))] overflow-hidden rounded-2xl border border-line bg-white shadow-2xl" role="dialog" aria-label="Command palette">
+    <motion.div className="fixed inset-0 z-[70] bg-ink/35" onClick={onClose}
+      initial={{ opacity: 0 }} animate={{ opacity: 1 }} />
+    <motion.div className="fixed inset-x-0 top-[12vh] z-[71] mx-auto w-[min(560px,calc(100vw-2rem))] overflow-hidden rounded-2xl border border-line bg-white shadow-2xl" role="dialog" aria-label="Command palette"
+      initial={{ opacity: 0, scale: reduced ? 1 : 0.97, y: reduced ? 0 : -8 }} animate={{ opacity: 1, scale: 1, y: 0 }}
+      transition={reduced ? { duration: 0 } : spring}>
       <input autoFocus value={q} onChange={(e) => setQ(e.target.value)} placeholder="Jump to an environment, deployment, incident or page…"
         className="w-full border-b border-line px-4 py-3 text-sm" aria-label="Search commands"
         onKeyDown={(e) => {
@@ -81,22 +86,25 @@ function CommandPalette({ open, onClose }: { open: boolean; onClose: () => void 
         {items.length === 0 && <li className="px-3 py-6 text-center text-sm text-muted">No matches for “{q}”.</li>}
         {items.map((item, i) => (
           <li key={item.id}>
-            <button onMouseEnter={() => setIdx(i)} onClick={() => go(item)}
-              className={cx("flex w-full items-center justify-between gap-3 rounded-lg px-3 py-2 text-left text-sm", i === idx ? "bg-cobalt/10 text-ink" : "text-ink")}>
-              <span className="min-w-0"><span className="block truncate font-medium">{item.label}</span>
+            <motion.button onMouseEnter={() => setIdx(i)} onClick={() => go(item)}
+              whileTap={reduced ? undefined : { scale: 0.98 }}
+              className={cx("relative flex w-full items-center justify-between gap-3 rounded-lg px-3 py-2 text-left text-sm text-ink")}>
+              {i === idx && <motion.span layoutId="cmdk-active" className="absolute inset-0 rounded-lg bg-cobalt/10"
+                transition={reduced ? { duration: 0 } : spring} />}
+              <span className="relative min-w-0"><span className="block truncate font-medium">{item.label}</span>
                 <span className="block truncate text-xs text-muted">{item.hint}</span></span>
-              <span className="shrink-0 text-[11px] text-muted">{item.group}</span>
-            </button>
+              <span className="relative shrink-0 text-[11px] text-muted">{item.group}</span>
+            </motion.button>
           </li>))}
       </ul>
       <p className="border-t border-line px-4 py-2 text-[11px] text-muted">Arrow keys to move · Enter to open · Esc to close</p>
-    </div></>;
+    </motion.div></>;
 }
 
 export default function AppShell({ children }: { children: ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
-  const reduce = useReducedMotion();
+  const { reduced: reduce, spring } = useMotion();
   const { user, org, role, set, clear } = useAuth();
   const [palette, setPalette] = useState(false);
   const [checked, setChecked] = useState(false);
@@ -117,9 +125,10 @@ export default function AppShell({ children }: { children: ReactNode }) {
 
   if (!checked) return <main className="mesh grid min-h-screen place-items-center text-sm text-muted">Loading your workspace…</main>;
   const title = TITLES[pathname] ?? "FieldPulse";
-  return <div className="min-h-screen bg-canvas lg:grid lg:grid-cols-[228px_1fr]">
+  return <div className="relative min-h-screen bg-canvas lg:grid lg:grid-cols-[228px_1fr]">
+    <AmbientAurora pathname={pathname} />
     <RouteProgress />
-    <aside className="border-b border-line bg-white lg:sticky lg:top-0 lg:flex lg:h-screen lg:flex-col lg:border-r lg:border-b-0">
+    <aside className="relative z-10 border-b border-line bg-white/85 backdrop-blur lg:sticky lg:top-0 lg:flex lg:h-screen lg:flex-col lg:border-r lg:border-b-0">
       <div className="flex items-center gap-2.5 px-4 py-4">
         {/* eslint-disable-next-line @next/next/no-img-element */}
         <img src="/icon.svg" alt="" className="h-8 w-8 rounded-lg" />
@@ -136,7 +145,7 @@ export default function AppShell({ children }: { children: ReactNode }) {
             className={cx("relative flex shrink-0 items-center gap-2.5 rounded-lg px-3 py-2 text-[13px] font-medium transition",
               active ? "text-cobalt" : "text-muted hover:bg-canvas hover:text-ink")}>
             {active && <motion.span layoutId="nav-pill" className="absolute inset-0 rounded-lg bg-cobalt/10"
-              transition={reduce ? { duration: 0 } : { type: "spring", stiffness: 420, damping: 36 }} />}
+              transition={reduce ? { duration: 0 } : spring} />}
             <svg viewBox="0 0 24 24" className="relative h-4 w-4 shrink-0" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
               <path d={n.icon} /></svg>
             <span className="relative">{n.label}</span>
@@ -150,14 +159,16 @@ export default function AppShell({ children }: { children: ReactNode }) {
           onClick={() => { tokens.clear(); clear(); router.replace("/login"); }}>Sign out</button>
       </div>
     </aside>
-    <div className="min-w-0">
-      <header className="sticky top-0 z-30 flex items-center justify-between gap-3 border-b border-line bg-white/90 px-4 py-3 backdrop-blur sm:px-6">
+    <div className="relative z-10 min-w-0">
+      <header className="sticky top-0 z-30 flex items-center justify-between gap-3 border-b border-line bg-white/85 px-4 py-3 backdrop-blur sm:px-6">
         <h1 className="text-base font-semibold text-ink">{title}</h1>
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-3">
+          <MotionToggle />
           {org?.sandbox && <span className="hidden sm:inline-flex"><Badge value="sandbox" label="Sandbox Tenant" /></span>}
-          <button onClick={() => setPalette(true)} className="flex items-center gap-2 rounded-lg border border-line bg-white px-3 py-1.5 text-[13px] text-muted hover:bg-canvas">
+          <motion.button onClick={() => setPalette(true)} whileTap={reduce ? undefined : { scale: 0.98 }}
+            className="flex items-center gap-2 rounded-lg border border-line bg-white px-3 py-1.5 text-[13px] text-muted hover:bg-canvas">
             Search or jump… <kbd className="mono rounded border border-line bg-canvas px-1 text-[10px]">⌘K</kbd>
-          </button>
+          </motion.button>
           <button className="rounded-lg border border-line px-3 py-1.5 text-[13px] text-muted lg:hidden"
             onClick={() => { tokens.clear(); clear(); router.replace("/login"); }}>Sign out</button>
         </div>

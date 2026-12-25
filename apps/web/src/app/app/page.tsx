@@ -4,14 +4,18 @@ import Link from "next/link";
 import { api } from "@/lib/api";
 import { ago, fmtDate, pct } from "@/lib/format";
 import type { Environment, Overview } from "@/lib/types";
+import { motion } from "framer-motion";
 import { Badge, Card, CardHead, Counter, Empty, ErrorBox, Meter, Skeleton, Sparkline } from "@/components/ui";
+import { HeartbeatRing, staggerChild, staggerParent, useMotion } from "@/components/motion";
 
 function Kpi({ label, value, decimals, suffix, sub, accent }: { label: string; value: number; decimals?: number; suffix?: string; sub: string; accent: string }) {
-  return <Card className="p-5">
+  const { reduced } = useMotion();
+  return <motion.div variants={staggerChild} whileHover={reduced ? undefined : { y: -2 }} transition={{ type: "spring", stiffness: 380, damping: 28 }}>
+  <Card className="h-full p-5">
     <p className="flex items-center gap-2 text-xs font-medium text-muted"><span className="h-2 w-2 rounded-full" style={{ background: accent }} />{label}</p>
     <p className="mt-2 text-3xl font-semibold text-ink"><Counter value={value} decimals={decimals} suffix={suffix} /></p>
     <p className="mt-1 text-xs text-muted">{sub}</p>
-  </Card>;
+  </Card></motion.div>;
 }
 
 export default function OverviewPage() {
@@ -29,7 +33,7 @@ export default function OverviewPage() {
       </div>
       <p className="mt-1 max-w-2xl text-sm text-muted">Health, release state, incident load and SLA burn across every environment your team operates. Figures refresh from the API every 30 seconds.</p>
     </div>
-    <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+    <motion.div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4" variants={staggerParent} initial="hidden" animate="show">
       <Kpi label="Environments healthy" value={o.environments.healthy} accent="#059669"
         sub={`${o.environments.total} total · ${o.environments.degraded} degraded · ${o.environments.down} down`} />
       <Kpi label="Deployments in flight" value={o.deployments.in_flight} accent="#2563eb"
@@ -38,7 +42,7 @@ export default function OverviewPage() {
         sub={`${o.incidents.sev1} sev1 · ${o.incidents.sev2} sev2`} />
       <Kpi label="Average uptime" value={o.sla.avg_uptime_pct} decimals={2} suffix="%" accent="#7c3aed"
         sub={`Worst SLA burn rate ${o.sla.worst_burn_rate.toFixed(2)}×`} />
-    </div>
+    </motion.div>
     <div className="grid gap-5 xl:grid-cols-5">
       <Card className="xl:col-span-3">
         <CardHead title="Telemetry volume" sub="Events and errors reported by connected environments" />
@@ -56,7 +60,8 @@ export default function OverviewPage() {
           : !envs.data.length ? <div className="p-5"><Empty title="No environments connected" sub="Connect a client staging or production environment to start receiving heartbeats." /></div>
           : <ul className="divide-y divide-line">{envs.data.slice(0, 6).map((e) => (
             <li key={e.id} className="flex items-center justify-between gap-3 px-5 py-3">
-              <div className="min-w-0">
+              <HeartbeatRing status={e.status} />
+              <div className="min-w-0 flex-1">
                 <Link href={`/app/environments?open=${e.id}`} className="block truncate text-sm font-medium text-ink hover:text-cobalt">{e.name}</Link>
                 <p className="truncate text-xs text-muted">{e.client_name} · <span className="mono">{e.current_version}</span> · heartbeat {ago(e.last_heartbeat_at)}</p>
               </div>
@@ -75,7 +80,9 @@ export default function OverviewPage() {
             <p className="truncate text-[13px] font-medium text-ink">{e.name}</p>
             <div className="h-2 overflow-hidden rounded-full bg-slate-100" role="progressbar" aria-label={`${e.name} burn rate`}
               aria-valuenow={Math.round(e.burn_rate * 100) / 100} aria-valuemin={0} aria-valuemax={3}>
-              <div className="h-full rounded-full transition-all duration-500" style={{ width: `${r * 100}%`, background: color }} />
+              <motion.div className="h-full w-full origin-left rounded-full" style={{ background: color }}
+                initial={{ scaleX: 0 }} whileInView={{ scaleX: r }} viewport={{ once: true }}
+                transition={{ duration: 0.7, ease: [0.22, 1, 0.36, 1] }} />
             </div>
             <p className="mono text-xs text-muted">{e.burn_rate.toFixed(2)}× · uptime {pct(e.uptime_pct)} / target {pct(e.sla_target_pct)}</p>
           </div>;

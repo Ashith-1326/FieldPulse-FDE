@@ -5,12 +5,15 @@ import { api, del, errMsg, patch, post } from "@/lib/api";
 import { canApprove, useAuth } from "@/lib/auth-store";
 import { ago, fmtDate } from "@/lib/format";
 import type { ApiKey, Member, Role } from "@/lib/types";
+import { motion } from "framer-motion";
 import { Badge, Btn, Card, CardHead, ConfirmModal, Empty, ErrorBox, Field, Skeleton, inputCls, tableCls, tdCls, thCls } from "@/components/ui";
+import { useMotion } from "@/components/motion";
 
 const ROLES: Role[] = ["owner", "fde", "client_admin", "viewer"];
 const SCOPES = ["ingest", "read", "write"];
 
 export default function SettingsPage() {
+  const { reduced, dur } = useMotion();
   const qc = useQueryClient();
   const { role, org, user } = useAuth();
   const isOwner = role === "owner";
@@ -47,8 +50,10 @@ export default function SettingsPage() {
       {members.isPending ? <Skeleton rows={3} /> : members.isError ? <div className="p-5"><ErrorBox error={members.error} retry={() => members.refetch()} /></div>
         : <div className="overflow-x-auto"><table className={tableCls}>
             <thead><tr className="border-b border-line">{["Member", "Role", "Joined", ""].map((h) => <th key={h} className={thCls}>{h}</th>)}</tr></thead>
-            <tbody className="divide-y divide-line">{members.data.map((m) => (
-              <tr key={m.user_id} className="hover:bg-canvas">
+            <tbody className="divide-y divide-line">{members.data.map((m, idx) => (
+              <motion.tr key={m.user_id} className="hover:bg-canvas"
+                initial={{ opacity: 0, y: reduced ? 0 : 5 }} animate={{ opacity: 1, y: 0 }}
+                transition={{ delay: dur(Math.min(idx, 8) * 0.04), duration: dur(0.25) }}>
                 <td className={`${tdCls} font-medium text-ink`}>{m.email}{m.email === user?.email && <span className="ml-2 text-xs text-muted">(you)</span>}</td>
                 <td className={tdCls}>{isOwner
                   ? <select aria-label={`Role for ${m.email}`} className="rounded-lg border border-line bg-white px-2 py-1.5 text-xs capitalize"
@@ -58,7 +63,7 @@ export default function SettingsPage() {
                 <td className={`${tdCls} text-xs text-muted`}>{fmtDate(m.created_at)}</td>
                 <td className={tdCls}>{isOwner && m.email !== user?.email &&
                   <Btn variant="ghost" onClick={() => setRemoveMember(m)}>Remove</Btn>}</td>
-              </tr>))}</tbody></table></div>}
+              </motion.tr>))}</tbody></table></div>}
       {isOwner && <form className="grid gap-3 border-t border-line p-5 sm:grid-cols-4"
         onSubmit={(e: FormEvent) => { e.preventDefault(); addMember.mutate(); }}>
         <Field label="New member email"><input className={inputCls} type="email" required value={memberForm.email}
@@ -87,8 +92,10 @@ export default function SettingsPage() {
             sub="Create an ingest-scoped key so client environments can report heartbeats and telemetry." /></div>
         : <div className="overflow-x-auto"><table className={tableCls}>
             <thead><tr className="border-b border-line">{["Name", "Prefix", "Scopes", "Created", "Last used", ""].map((h) => <th key={h} className={thCls}>{h}</th>)}</tr></thead>
-            <tbody className="divide-y divide-line">{keys.data.map((k) => (
-              <tr key={k.id} className="hover:bg-canvas">
+            <tbody className="divide-y divide-line">{keys.data.map((k, idx) => (
+              <motion.tr key={k.id} className="hover:bg-canvas"
+                initial={{ opacity: 0, y: reduced ? 0 : 5 }} animate={{ opacity: 1, y: 0 }}
+                transition={{ delay: dur(Math.min(idx, 8) * 0.04), duration: dur(0.25) }}>
                 <td className={`${tdCls} font-medium text-ink`}>{k.name}</td>
                 <td className={`${tdCls} mono text-xs`}>{k.prefix}…</td>
                 <td className={tdCls}><span className="flex flex-wrap gap-1">{k.scopes.map((s) =>
@@ -96,7 +103,7 @@ export default function SettingsPage() {
                 <td className={`${tdCls} text-xs text-muted`}>{fmtDate(k.created_at)}</td>
                 <td className={`${tdCls} text-xs text-muted`}>{k.last_used_at ? ago(k.last_used_at) : "never"}</td>
                 <td className={tdCls}>{canApprove(role) && <Btn variant="ghost" onClick={() => setRevokeKey(k)}>Revoke</Btn>}</td>
-              </tr>))}</tbody></table></div>}
+              </motion.tr>))}</tbody></table></div>}
       {canApprove(role) && <form className="grid gap-3 border-t border-line p-5 sm:grid-cols-[1fr_auto_auto]"
         onSubmit={(e: FormEvent) => { e.preventDefault(); createKey.mutate(); }}>
         <Field label="Key name"><input className={inputCls} required value={keyForm.name}

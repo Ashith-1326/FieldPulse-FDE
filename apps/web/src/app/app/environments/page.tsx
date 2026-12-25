@@ -6,7 +6,9 @@ import { api, del, errMsg, patch, post } from "@/lib/api";
 import { canApprove, canWrite, useAuth } from "@/lib/auth-store";
 import { ago, fmtDate, pct } from "@/lib/format";
 import type { Environment, EnvironmentDetail } from "@/lib/types";
+import { motion } from "framer-motion";
 import { Badge, Btn, Card, CardHead, ConfirmModal, Drawer, Empty, ErrorBox, Field, Skeleton, Sparkline, inputCls, tableCls, tdCls, thCls } from "@/components/ui";
+import { HeartbeatRing, Segmented, useMotion } from "@/components/motion";
 
 function Detail({ id, onClose }: { id: string; onClose: () => void }) {
   const qc = useQueryClient();
@@ -22,7 +24,7 @@ function Detail({ id, onClose }: { id: string; onClose: () => void }) {
   const remove = useMutation({ mutationFn: () => del(`/environments/${id}?confirm=true`),
     onSuccess: () => { invalidate(); onClose(); }, onError: (e) => setMsg(errMsg(e)) });
   const e = q.data;
-  return <Drawer open onClose={onClose} title={e?.name ?? "Environment"} sub={e ? `${e.client_name} · ${e.kind}` : undefined}>
+  return <Drawer open onClose={onClose} morphId={`env-name-${id}`} title={e?.name ?? "Environment"} sub={e ? `${e.client_name} · ${e.kind}` : undefined}>
     {q.isPending ? <Skeleton rows={5} /> : q.isError ? <ErrorBox error={q.error} retry={() => q.refetch()} /> : e && <div className="space-y-5">
       <div className="flex flex-wrap gap-1.5"><Badge value={e.status} /><Badge value={e.kind} /></div>
       <dl className="grid grid-cols-2 gap-x-4 gap-y-3 text-sm">
@@ -34,7 +36,8 @@ function Detail({ id, onClose }: { id: string; onClose: () => void }) {
           ["Connector secret", e.connector_secret_masked ?? "not set"]].map(([k, v]) => (
           <div key={k}><dt className="text-xs text-muted">{k}</dt><dd className="mono mt-0.5 break-all text-[13px] text-ink">{v}</dd></div>))}
       </dl>
-      <div><h3 className="mb-2 text-sm font-semibold text-ink">Telemetry</h3><Sparkline series={e.telemetry_series} height={96} /></div>
+      <div><h3 className="mb-2 text-sm font-semibold text-ink">Telemetry</h3><Sparkline series={e.telemetry_series} height={96} />
+        <LatencyTrail events={e.recent_events} /></div>
       <div>
         <h3 className="mb-2 text-sm font-semibold text-ink">Recent events</h3>
         {!e.recent_events.length ? <p className="text-sm text-muted">No telemetry events received yet. Point the environment agent or webhook at the ingest API with an API key.</p>
@@ -63,12 +66,36 @@ function Detail({ id, onClose }: { id: string; onClose: () => void }) {
   </Drawer>;
 }
 
+/** Real per-event latency trail from recent telemetry; draws on hover/entry. */
+function LatencyTrail({ events }: { events: { id: string; latency_ms: number | null; error: boolean }[] }) {
+  const { reduced, dur } = useMotion();
+  const pts = events.filter((e) => e.latency_ms != null).slice(0, 24).reverse();
+  if (pts.length < 2) return null;
+  const max = Math.max(1, ...pts.map((e) => e.latency_ms ?? 0));
+  const W = 520, H = 44, pad = 4;
+  const X = (i: number) => pad + (i / (pts.length - 1)) * (W - pad * 2);
+  const Y = (v: number) => H - pad - (v / max) * (H - pad * 2);
+  const d = pts.map((e, i) => `${i === 0 ? "M" : "L"}${X(i).toFixed(1)},${Y(e.latency_ms ?? 0).toFixed(1)}`).join(" ");
+  return <div className="group mt-3">
+    <p className="mb-1 text-[11px] text-muted">Latency trail · last {pts.length} events · peak {max} ms</p>
+    <svg viewBox={`0 0 ${W} ${H}`} className="w-full" style={{ height: H }} role="img" aria-label={`Latency trail, peak ${max} milliseconds`}>
+      <motion.path d={d} fill="none" stroke="#7c3aed" strokeWidth="1.8" strokeLinejoin="round"
+        initial={{ pathLength: reduced ? 1 : 0 }} whileInView={{ pathLength: 1 }} viewport={{ once: true }}
+        transition={{ duration: dur(0.9), ease: "easeOut" }} />
+      {pts.map((e, i) => <circle key={e.id} cx={X(i)} cy={Y(e.latency_ms ?? 0)} r="2.2"
+        fill={e.error ? "#e11d48" : "#7c3aed"} />)}
+    </svg>
+  </div>;
+}
+
 function Environments() {
   const qc = useQueryClient();
   const role = useAuth((s) => s.role);
   const params = useSearchParams();
   const [openId, setOpenId] = useState<string | null>(null);
   const [showForm, setShowForm] = useState(false);
+  const [sort, setSort] = useState<"name" | "burn" | "heartbeat">("name");
+  const { reduced, spring } = useMotion();
   const [error, setError] = useState<string | null>(null);
   const [form, setForm] = useState({ name: "", client_name: "", kind: "production", connector_type: "https-webhook", connector_endpoint: "", connector_secret: "", sla_target_pct: "99.9", current_version: "" });
   useEffect(() => { const id = params.get("open"); if (id) setOpenId(id); }, [params]);
@@ -86,7 +113,11 @@ function Environments() {
     <div className="flex flex-wrap items-end justify-between gap-3">
       <div><h2 className="text-lg font-semibold text-ink">Environments</h2>
         <p className="mt-0.5 text-sm text-muted">Client staging and production systems under FieldPulse operation.</p></div>
-      {canWrite(role) && <Btn onClick={() => setShowForm((s) => !s)}>{showForm ? "Close form" : "Connect environment"}</Btn>}
+      <div className="flex flex-wrap items-center gap-2">
+        <Segmented id="env-sort" label="Sort environments" value={sort} onChange={setSort}
+          options={[{ value: "name", label: "Name" }, { value: "burn", label: "SLA burn" }, { value: "heartbeat", label: "Heartbeat" }]} />
+        {canWrite(role) && <Btn onClick={() => setShowForm((s) => !s)}>{showForm ? "Close form" : "Connect environment"}</Btn>}
+      </div>
     </div>
     {showForm && <Card><CardHead title="Connect an environment" sub="Plan limits apply — creation over quota returns a plan-limit error." />
       <form className="grid gap-3 p-5 sm:grid-cols-2" onSubmit={(e: FormEvent) => { e.preventDefault(); create.mutate(); }}>
@@ -114,10 +145,18 @@ function Environments() {
             <thead><tr className="border-b border-line">
               {["Environment", "Client", "Kind", "Status", "Version", "Uptime", "Burn", "Heartbeat", ""].map((h) => <th key={h} className={thCls}>{h}</th>)}
             </tr></thead>
-            <tbody className="divide-y divide-line">{q.data.map((e) => (
-              <tr key={e.id} className="hover:bg-canvas">
-                <td className={tdCls}><button className="font-medium text-ink hover:text-cobalt" onClick={() => setOpenId(e.id)}>{e.name}</button>
-                  <span className="block text-xs text-muted">{e.connector_type}</span></td>
+            <tbody className="divide-y divide-line">{[...q.data].sort((a, b) =>
+              sort === "burn" ? b.burn_rate - a.burn_rate
+              : sort === "heartbeat" ? new Date(b.last_heartbeat_at ?? 0).getTime() - new Date(a.last_heartbeat_at ?? 0).getTime()
+              : a.name.localeCompare(b.name)).map((e) => (
+              <motion.tr key={e.id} layout={!reduced} transition={spring} className="hover:bg-canvas">
+                <td className={tdCls}><span className="flex items-center gap-2"><HeartbeatRing status={e.status} />
+                  {openId === e.id
+                    ? <span className="font-medium text-ink">{e.name}</span>
+                    : <motion.button layoutId={`env-name-${e.id}`} transition={reduced ? { duration: 0 } : spring}
+                        className="font-medium text-ink hover:text-cobalt" onClick={() => setOpenId(e.id)}>{e.name}</motion.button>}
+                  </span>
+                  <span className="block pl-7 text-xs text-muted">{e.connector_type}</span></td>
                 <td className={tdCls}>{e.client_name}</td>
                 <td className={tdCls}><Badge value={e.kind} /></td>
                 <td className={tdCls}><Badge value={e.status} /></td>
@@ -126,7 +165,7 @@ function Environments() {
                 <td className={`${tdCls} mono text-xs ${e.burn_rate > 2 ? "font-semibold text-rose" : e.burn_rate > 1 ? "text-amber" : ""}`}>{e.burn_rate.toFixed(2)}×</td>
                 <td className={`${tdCls} text-xs text-muted`}>{ago(e.last_heartbeat_at)}</td>
                 <td className={tdCls}><Btn variant="ghost" onClick={() => setOpenId(e.id)}>Open</Btn></td>
-              </tr>))}</tbody></table></div>}
+              </motion.tr>))}</tbody></table></div>}
     </Card>
     {openId && <Detail id={openId} onClose={() => setOpenId(null)} />}
   </div>;
