@@ -1,24 +1,26 @@
 # FieldPulse FDE — Render Blueprint (FREE tier only)
 # No background workers, no pre-deploy commands: free web services run
-# migrations/seed on boot (see apps/api entrypoint). See docs/DEPLOY_RENDER.md.
+# migrations/seed on boot. See docs/DEPLOY_RENDER.md.
 databases:
   - name: fieldpulse-db
     plan: free
     databaseName: fieldpulse
     user: fieldpulse
-
+    region: oregon
 services:
   - type: redis
     name: fieldpulse-redis
     plan: free
-    ipAllowList: [] # internal only
-
+    region: oregon
+    maxmemoryPolicy: allkeys-lru
+    ipAllowList: []
   - type: web
     name: fieldpulse-api
     runtime: docker
     plan: free
-    rootDir: apps/api
-    dockerfilePath: ./Dockerfile
+    region: oregon
+    dockerfilePath: ./apps/api/Dockerfile
+    dockerContext: ./apps/api
     healthCheckPath: /healthz
     envVars:
       - key: DATABASE_URL
@@ -34,8 +36,6 @@ services:
         generateValue: true
       - key: CORS_ORIGINS
         value: https://fieldpulse-web.onrender.com
-      # Optional integrations — set real values in the Render dashboard.
-      # sync: false means Render prompts for them and never stores them here.
       - key: STRIPE_SECRET_KEY
         sync: false
       - key: STRIPE_WEBHOOK_SECRET
@@ -50,16 +50,14 @@ services:
         sync: false
       - key: INGEST_SIGNING_SECRET
         sync: false
-
   - type: web
     name: fieldpulse-web
     runtime: docker
     plan: free
-    rootDir: apps/web
-    dockerfilePath: ./Dockerfile
+    region: oregon
+    dockerfilePath: ./apps/web/Dockerfile
+    dockerContext: ./apps/web
     healthCheckPath: /login
-    dockerBuildArgs:
-      NEXT_PUBLIC_API_URL: https://fieldpulse-api.onrender.com
     envVars:
       - key: NEXT_PUBLIC_API_URL
         value: https://fieldpulse-api.onrender.com
