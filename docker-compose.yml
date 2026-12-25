@@ -1,0 +1,93 @@
+# FieldPulse FDE — local stack. Copy .env.example to .env first (optional;
+# every variable below has a local-dev default).
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-fieldpulse}
+      POSTGRES_USER: ${POSTGRES_USER:-fieldpulse}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-fieldpulse}
+    ports:
+      - "5432:5432"
+    volumes:
+      - fieldpulse-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-fieldpulse}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  api:
+    build:
+      context: ./apps/api
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-postgresql+psycopg://fieldpulse:fieldpulse@postgres:5432/fieldpulse}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      JWT_SECRET: ${JWT_SECRET:-dev-only-change-me}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000}
+      STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}
+      STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET:-}
+      STRIPE_PRICE_STARTER: ${STRIPE_PRICE_STARTER:-}
+      STRIPE_PRICE_GROWTH: ${STRIPE_PRICE_GROWTH:-}
+      STRIPE_PRICE_ENTERPRISE: ${STRIPE_PRICE_ENTERPRISE:-}
+      BUNDLE_SIGNING_PRIVATE_KEY: ${BUNDLE_SIGNING_PRIVATE_KEY:-}
+      API_PATH: /srv/api
+      INGEST_SIGNING_SECRET: ${INGEST_SIGNING_SECRET:-}
+      PORT: "8000"
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  web:
+    build:
+      context: ./apps/web
+      args:
+        NEXT_PUBLIC_API_URL: http://localhost:8000
+    environment:
+      NEXT_PUBLIC_API_URL: http://localhost:8000
+      PORT: "3000"
+    ports:
+      - "3000:3000"
+    depends_on:
+      - api
+
+  # Optional background worker (drift sweep / scheduled jobs).
+  # Not part of the free Render blueprint. Start with:
+  #   docker compose --profile worker up worker
+  worker:
+    profiles: ["worker"]
+    build:
+      context: ./apps/api
+    command: ["python", "/worker/worker.py"]
+    volumes:
+      - ./apps/worker:/worker:ro
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-postgresql+psycopg://fieldpulse:fieldpulse@postgres:5432/fieldpulse}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      JWT_SECRET: ${JWT_SECRET:-dev-only-change-me}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000}
+      BUNDLE_SIGNING_PRIVATE_KEY: ${BUNDLE_SIGNING_PRIVATE_KEY:-}
+      API_PATH: /srv/api
+      INGEST_SIGNING_SECRET: ${INGEST_SIGNING_SECRET:-}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+volumes:
+  fieldpulse-pgdata:
