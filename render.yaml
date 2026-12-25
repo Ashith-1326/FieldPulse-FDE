@@ -8,7 +8,7 @@ databases:
     user: fieldpulse
 
 services:
-  - type: keyvalue
+  - type: redis
     name: fieldpulse-redis
     plan: free
     ipAllowList: [] # internal only
@@ -28,7 +28,7 @@ services:
       - key: REDIS_URL
         fromService:
           name: fieldpulse-redis
-          type: keyvalue
+          type: redis
           property: connectionString
       - key: JWT_SECRET
         generateValue: true
