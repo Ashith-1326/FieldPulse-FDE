@@ -34,8 +34,6 @@ services:
         generateValue: true
       - key: CORS_ORIGINS
         value: https://fieldpulse-web.onrender.com
-      - key: PORT
-        value: "8000"
       # Optional integrations — set real values in the Render dashboard.
       # sync: false means Render prompts for them and never stores them here.
       - key: STRIPE_SECRET_KEY
@@ -65,5 +63,3 @@ services:
     envVars:
       - key: NEXT_PUBLIC_API_URL
         value: https://fieldpulse-api.onrender.com
-      - key: PORT
-        value: "3000"
