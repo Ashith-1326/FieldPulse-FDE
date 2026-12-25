@@ -7,11 +7,24 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models import (AuditLog, Deployment, DeploymentTransition, Environment, Incident,
                         Membership, Org, Runbook, TelemetryEvent, User, utcnow)
 
+GST_RATE_PCT = 18
 PLANS = [
-    {"key": "starter", "name": "Starter", "price_usd_month": 49, "seats": 3, "environments": 3, "telemetry_events": 10000},
-    {"key": "growth", "name": "Growth", "price_usd_month": 199, "seats": 10, "environments": 15, "telemetry_events": 100000},
-    {"key": "enterprise", "name": "Enterprise", "price_usd_month": 799, "seats": 50, "environments": 100, "telemetry_events": 1000000},
+    {"key": "starter", "name": "Starter", "price_inr_month": 4999, "price_paise": 499900, "currency": "INR", "gst_rate_pct": GST_RATE_PCT, "seats": 3, "environments": 3, "telemetry_events": 10000},
+    {"key": "growth", "name": "Growth", "price_inr_month": 19999, "price_paise": 1999900, "currency": "INR", "gst_rate_pct": GST_RATE_PCT, "seats": 10, "environments": 15, "telemetry_events": 100000},
+    {"key": "enterprise", "name": "Enterprise", "price_inr_month": 79999, "price_paise": 7999900, "currency": "INR", "gst_rate_pct": GST_RATE_PCT, "seats": 50, "environments": 100, "telemetry_events": 1000000},
 ]
+
+def gst_breakdown(base_paise: int, buyer_state_code: str | None, seller_state_code: str) -> dict:
+    """18% GST: CGST+SGST intra-state, IGST inter-state (paise integers)."""
+    gst = round(base_paise * GST_RATE_PCT / 100)
+    if buyer_state_code and seller_state_code and buyer_state_code == seller_state_code:
+        cgst = gst // 2
+        return {"subtotal_paise": base_paise, "gst_paise": gst, "cgst_paise": cgst,
+                "sgst_paise": gst - cgst, "igst_paise": 0, "total_paise": base_paise + gst,
+                "gst_type": "CGST+SGST"}
+    return {"subtotal_paise": base_paise, "gst_paise": gst, "cgst_paise": 0,
+            "sgst_paise": 0, "igst_paise": gst, "total_paise": base_paise + gst,
+            "gst_type": "IGST"}
 PLAN_MAP = {p["key"]: p for p in PLANS}
 ROLES = ("owner", "fde", "client_admin", "viewer")
 WRITE_ROLES = ("owner", "fde", "client_admin")
@@ -39,7 +52,8 @@ def user_out(u: User) -> dict:
     return {"id": u.id, "email": u.email, "created_at": iso(u.created_at)}
 def org_out(o: Org) -> dict:
     return {"id": o.id, "name": o.name, "slug": o.slug, "plan": o.plan,
-            "sandbox": o.sandbox, "created_at": iso(o.created_at)}
+            "sandbox": o.sandbox, "created_at": iso(o.created_at),
+            "gstin": o.gstin, "billing_state_code": o.billing_state_code, "phone": o.phone}
 
 async def env_sla(session: AsyncSession, env: Environment, days: int = 7) -> tuple[float, float]:
     """(uptime_pct, burn_rate) from telemetry error rate vs SLA target over window."""

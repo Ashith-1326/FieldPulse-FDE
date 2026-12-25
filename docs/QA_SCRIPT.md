@@ -113,3 +113,16 @@ With Stripe test keys configured (see `docs/DEPLOY_RENDER.md`):
 - [ ] Restart the API: data persists (Postgres), demo seed does not
       duplicate, and — if `BUNDLE_SIGNING_PRIVATE_KEY` is set — previously
       signed bundles still verify.
+
+
+## India billing (₹ / Razorpay / GST)
+- Plans: Starter ₹4,999/mo, Growth ₹19,999/mo, Enterprise ₹79,999/mo, excl. 18% GST.
+  Amounts stored/charged in paise; invoices show CGST+SGST (intra-state) or IGST.
+- Razorpay test mode: Dashboard → Settings → API Keys → generate test keys;
+  set `RAZORPAY_KEY_ID`/`RAZORPAY_KEY_SECRET` in Render env (never git/chat).
+- Webhook: Dashboard → Settings → Webhooks → URL
+  `https://fieldpulse-api.onrender.com/api/v1/billing/razorpay/webhook`,
+  events `payment.captured`, `order.paid`; put its secret in `RAZORPAY_WEBHOOK_SECRET`.
+- UPI test flow: Billing → Pay with UPI / Razorpay → checkout → UPI →
+  test VPA `success@razorpay` (failure: `failure@razorpay`) → plan activates,
+  GST invoice appears. Times display in IST; numbers use en-IN grouping.

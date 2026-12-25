@@ -19,6 +19,9 @@ class Org(Base):
     slug: Mapped[str] = mapped_column(String(200), unique=True, index=True)
     plan: Mapped[str] = mapped_column(String(32), default="starter")
     sandbox: Mapped[bool] = mapped_column(Boolean, default=False)
+    gstin: Mapped[str | None] = mapped_column(String(15), nullable=True)
+    billing_state_code: Mapped[str | None] = mapped_column(String(2), nullable=True)
+    phone: Mapped[str | None] = mapped_column(String(15), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 class User(Base):
@@ -150,6 +153,9 @@ class Subscription(Base):
     status: Mapped[str] = mapped_column(String(32), default="active")
     stripe_customer_id: Mapped[str | None] = mapped_column(String(200), nullable=True)
     stripe_subscription_id: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    razorpay_customer_id: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    razorpay_subscription_id: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    provider: Mapped[str] = mapped_column(String(32), default="razorpay")
     current_period_end: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
@@ -159,7 +165,18 @@ class Invoice(Base):
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)
     org_id: Mapped[str] = mapped_column(ForeignKey("orgs.id"), index=True)
     number: Mapped[str] = mapped_column(String(100))
-    amount_usd: Mapped[float] = mapped_column(Float, default=0)
+    amount_usd: Mapped[float] = mapped_column(Float, default=0)  # legacy, pre-INR rows
+    amount_paise: Mapped[int] = mapped_column(Integer, default=0)
+    currency: Mapped[str] = mapped_column(String(3), default="INR")
+    subtotal_paise: Mapped[int] = mapped_column(Integer, default=0)
+    gst_paise: Mapped[int] = mapped_column(Integer, default=0)
+    cgst_paise: Mapped[int] = mapped_column(Integer, default=0)
+    sgst_paise: Mapped[int] = mapped_column(Integer, default=0)
+    igst_paise: Mapped[int] = mapped_column(Integer, default=0)
+    gstin: Mapped[str | None] = mapped_column(String(15), nullable=True)
+    provider: Mapped[str] = mapped_column(String(32), default="razorpay")
+    provider_order_id: Mapped[str | None] = mapped_column(String(200), nullable=True, unique=True)
+    provider_payment_id: Mapped[str | None] = mapped_column(String(200), nullable=True, unique=True)
     status: Mapped[str] = mapped_column(String(32), default="open")
     period_start: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     period_end: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -182,6 +199,16 @@ class Bundle(Base):
 class StripeEvent(Base):
     __tablename__ = "stripe_events"
     id: Mapped[str] = mapped_column(String(200), primary_key=True)
+    type: Mapped[str] = mapped_column(String(200), default="")
+    payload: Mapped[dict] = mapped_column(JSON, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class PaymentEvent(Base):
+    """Idempotency ledger for Razorpay webhooks (event/payment id)."""
+    __tablename__ = "payment_events"
+    id: Mapped[str] = mapped_column(String(200), primary_key=True)
+    provider: Mapped[str] = mapped_column(String(32), default="razorpay")
     type: Mapped[str] = mapped_column(String(200), default="")
     payload: Mapped[dict] = mapped_column(JSON, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

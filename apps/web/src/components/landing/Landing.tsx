@@ -19,9 +19,9 @@ const GlobeCanvas = dynamic(() => import("./GlobeCanvas"), {
 
 const EASE = [0.22, 1, 0.36, 1] as const;
 const PLANS = [
-  { name: "Starter", price: 49, seats: 3, envs: 3, events: "10k" },
-  { name: "Growth", price: 199, seats: 10, envs: 15, events: "100k" },
-  { name: "Enterprise", price: 799, seats: 50, envs: 100, events: "1M" },
+  { name: "Starter", price: 4999, seats: 3, envs: 3, events: "10k" },
+  { name: "Growth", price: 19999, seats: 10, envs: 15, events: "100k" },
+  { name: "Enterprise", price: 79999, seats: 50, envs: 100, events: "1M" },
 ];
 
 function Logo({ size = 30 }: { size?: number }) {
@@ -132,7 +132,7 @@ function BentoCard({ title, body, children, span }: { title: string; body: strin
 const TABS = [
   { key: "deployments", label: "Deployments", title: "Runbooks with a persisted rollback state machine", body: "Dry-run diff before promotion, approval checkpoint with reason, one-click rollback to the last promoted release — every transition atomic and audited.", color: "#2563eb", points: "M0 44 L30 40 L60 42 L90 28 L120 30 L150 16 L200 10" },
   { key: "incidents", label: "Incidents", title: "Drift and SLA triage in one inbox", body: "Heartbeat staleness and SLA burn-rate open incidents automatically. Severity filters, owner assignment and SLA timers keep client rollouts honest.", color: "#d97706", points: "M0 18 L30 24 L60 20 L90 34 L120 30 L150 42 L200 46" },
-  { key: "billing", label: "Billing", title: "Metered usage, plan gating, Stripe-ready", body: "Seats, active environments and telemetry events metered per tenant, enforced server-side, with checkout, portal and idempotent webhooks wired end to end.", color: "#7c3aed", points: "M0 48 L30 44 L60 36 L90 38 L120 24 L150 20 L200 8" },
+  { key: "billing", label: "Billing", title: "Metered usage, plan gating, Razorpay + UPI", body: "Seats, active environments and telemetry events metered per tenant, enforced server-side, with UPI checkout, GST invoices and idempotent webhooks wired end to end.", color: "#7c3aed", points: "M0 48 L30 44 L60 36 L90 38 L120 24 L150 20 L200 8" },
 ] as const;
 
 export default function Landing() {
@@ -235,7 +235,7 @@ export default function Landing() {
             <Pill reduce={reduce} delay={1.05} className="left-0 top-[12%]" value={`${envs} environments`} label="sandbox tenant, labeled in-app" />
             <Pill reduce={reduce} delay={1.2} className="right-0 top-[30%]" value={`${states}-state machine`} label="draft to audited rollback" />
             <Pill reduce={reduce} delay={1.35} className="bottom-[14%] left-[4%]" value="SLA burn-rate" label="tracked per environment" />
-            <Pill reduce={reduce} delay={1.5} className="bottom-[4%] right-[6%]" value={`${events.toLocaleString()} events`} label="sandbox telemetry ingested" />
+            <Pill reduce={reduce} delay={1.5} className="bottom-[4%] right-[6%]" value={`${events.toLocaleString("en-IN")} events`} label="sandbox telemetry ingested" />
           </motion.div>
         </section>
 
@@ -367,7 +367,7 @@ export default function Landing() {
         {/* PRICING */}
         <section id="pricing" className="mx-auto max-w-7xl px-5 pb-20 sm:px-8">
           <h2 className="text-3xl font-semibold tracking-tight text-ink sm:text-4xl">Pricing that meters what you use</h2>
-          <p className="mt-3 max-w-2xl text-muted">Seats, active environments and telemetry events — enforced server-side, billed through Stripe when configured.</p>
+          <p className="mt-3 max-w-2xl text-muted">Seats, active environments and telemetry events — enforced server-side, Prices in ₹, excl. GST. Pay by UPI, cards or netbanking via Razorpay; GST invoice on every payment.</p>
           <div className="mt-8 grid gap-5 md:grid-cols-3">
             {PLANS.map((p, i) => (
               <motion.div key={p.name} initial={reduce ? false : { opacity: 0, y: 18 }} whileInView={{ opacity: 1, y: 0 }}
@@ -377,7 +377,7 @@ export default function Landing() {
                   <h3 className="font-semibold text-ink">{p.name}</h3>
                   {p.name === "Growth" && <span className="rounded-full bg-cobalt/10 px-2.5 py-1 text-[11px] font-semibold text-cobalt">Most teams</span>}
                 </div>
-                <div className="mono mt-4 text-4xl font-semibold text-ink">${p.price}<span className="text-sm font-medium text-muted">/mo</span></div>
+                <div className="mono mt-4 text-4xl font-semibold text-ink">₹{p.price.toLocaleString("en-IN")}<span className="text-sm font-medium text-muted">/mo excl. GST</span></div>
                 <ul className="mt-5 space-y-2 text-sm text-muted">
                   <li>{p.seats} seats</li><li>{p.envs} active environments</li><li>{p.events} telemetry events / mo</li>
                 </ul>

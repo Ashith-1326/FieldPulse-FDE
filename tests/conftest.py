@@ -27,6 +27,7 @@ os.environ["REDIS_URL"] = "memory://"
 os.environ["JWT_SECRET"] = "test-jwt-secret-not-for-production"
 os.environ["CORS_ORIGINS"] = "http://localhost:3000"
 for _k in (
+    "RAZORPAY_KEY_ID", "RAZORPAY_KEY_SECRET", "RAZORPAY_WEBHOOK_SECRET",
     "STRIPE_SECRET_KEY", "STRIPE_WEBHOOK_SECRET", "STRIPE_PRICE_STARTER",
     "STRIPE_PRICE_GROWTH", "STRIPE_PRICE_ENTERPRISE",
     "BUNDLE_SIGNING_PRIVATE_KEY", "INGEST_SIGNING_SECRET",

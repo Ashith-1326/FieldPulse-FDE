@@ -28,6 +28,10 @@ class Settings:
     jwt_access_minutes: int = 60
     jwt_refresh_days: int = 30
     cors_origins_extra: tuple[str, ...] = field(default_factory=tuple)
+    razorpay_key_id: str = ""
+    razorpay_key_secret: str = ""
+    razorpay_webhook_secret: str = ""
+    seller_state_code: str = "KA"
     stripe_secret_key: str = ""
     stripe_webhook_secret: str = ""
     stripe_prices: tuple[tuple[str, str], ...] = ()
@@ -49,8 +53,11 @@ class Settings:
             return {"ssl": True}
         return {}
     @property
+    def razorpay_configured(self) -> bool:
+        return bool(self.razorpay_key_id and self.razorpay_key_secret)
+    @property
     def billing_configured(self) -> bool:
-        return bool(self.stripe_secret_key)
+        return self.razorpay_configured or bool(self.stripe_secret_key)
     def stripe_price(self, plan: str) -> str:
         return dict(self.stripe_prices).get(plan, "")
 
@@ -67,6 +74,10 @@ def _load() -> Settings:
         jwt_access_minutes=int(env.get("JWT_ACCESS_MINUTES", "60")),
         jwt_refresh_days=int(env.get("JWT_REFRESH_DAYS", "30")),
         cors_origins_extra=tuple(o.strip() for o in env.get("CORS_ORIGINS", "").split(",") if o.strip()),
+        razorpay_key_id=env.get("RAZORPAY_KEY_ID", ""),
+        razorpay_key_secret=env.get("RAZORPAY_KEY_SECRET", ""),
+        razorpay_webhook_secret=env.get("RAZORPAY_WEBHOOK_SECRET", ""),
+        seller_state_code=env.get("SELLER_STATE_CODE", "KA"),
         stripe_secret_key=env.get("STRIPE_SECRET_KEY", ""),
         stripe_webhook_secret=env.get("STRIPE_WEBHOOK_SECRET", ""),
         stripe_prices=tuple((p, env.get(f"STRIPE_PRICE_{p.upper()}", "")) for p in ("starter", "growth", "enterprise")),

@@ -1,43 +1,89 @@
 "use client";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
-import { ApiError, api, errMsg, post } from "@/lib/api";
+import { useEffect, useState } from "react";
+import { ApiError, api, errMsg, post, put } from "@/lib/api";
 import { canApprove, useAuth } from "@/lib/auth-store";
-import { fmtDay, usd } from "@/lib/format";
+import { fmtDay, inr, inrPaise, num } from "@/lib/format";
 import type { Billing } from "@/lib/types";
 import { Badge, Btn, Card, CardHead, ConfirmModal, Empty, ErrorBox, Meter, Skeleton, cx, tableCls, tdCls, thCls } from "@/components/ui";
+
+interface RazorpayOrder { order_id: string; amount_paise: number; currency: string; key_id: string; plan: string; name: string; description: string }
+declare global { interface Window { Razorpay?: new (opts: Record<string, unknown>) => { open: () => void } } }
+
+function loadCheckout(): Promise<boolean> {
+  return new Promise((resolve) => {
+    if (window.Razorpay) return resolve(true);
+    const s = document.createElement("script");
+    s.src = "https://checkout.razorpay.com/v1/checkout.js";
+    s.onload = () => resolve(true); s.onerror = () => resolve(false);
+    document.body.appendChild(s);
+  });
+}
 
 export default function BillingPage() {
   const qc = useQueryClient();
   const role = useAuth((s) => s.role);
-  const [pending, setPending] = useState<{ kind: "checkout"; plan: string; label: string } | { kind: "portal"; label: string } | null>(null);
+  const [pending, setPending] = useState<{ plan: string; label: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [profile, setProfile] = useState({ gstin: "", billing_state_code: "", phone: "" });
   const q = useQuery({ queryKey: ["billing"], queryFn: () => api<Billing>("/billing") });
-  const act = useMutation({
-    mutationFn: () => pending?.kind === "checkout"
-      ? post<{ url: string }>("/billing/checkout", { plan: pending.plan, confirm: true })
-      : post<{ url: string }>("/billing/portal", { confirm: true }),
-    onSuccess: (r) => { setPending(null); window.location.href = r.url; },
+  useEffect(() => {
+    if (q.data?.profile) setProfile({
+      gstin: q.data.profile.gstin ?? "", billing_state_code: q.data.profile.billing_state_code ?? "",
+      phone: q.data.profile.phone ?? "" });
+  }, [q.data?.profile?.gstin, q.data?.profile?.billing_state_code, q.data?.profile?.phone]); // eslint-disable-line
+
+  const pay = useMutation({
+    mutationFn: async (plan: string) => {
+      const order = await post<RazorpayOrder>("/billing/razorpay/order", { plan, confirm: true });
+      if (!(await loadCheckout()) || !window.Razorpay) throw new Error("Razorpay checkout could not load. Check your connection and retry.");
+      return new Promise<void>((resolve, reject) => {
+        const rzp = new window.Razorpay!({
+          key: order.key_id, amount: order.amount_paise, currency: "INR",
+          name: order.name, description: order.description, order_id: order.order_id,
+          theme: { color: "#2563eb" },
+          handler: async (resp: Record<string, string>) => {
+            try {
+              await post("/billing/razorpay/verify", { plan, razorpay_order_id: resp.razorpay_order_id,
+                razorpay_payment_id: resp.razorpay_payment_id, razorpay_signature: resp.razorpay_signature });
+              resolve();
+            } catch (e) { reject(e); }
+          },
+          modal: { ondismiss: () => reject(new Error("Payment cancelled. No charge was made.")) },
+        });
+        rzp.open();
+      });
+    },
+    onSuccess: () => { setPending(null); setNotice("Payment verified. Plan activated and GST invoice issued below."); qc.invalidateQueries({ queryKey: ["billing"] }); },
     onError: (e) => {
-      if (e instanceof ApiError && (e.status === 503 || e.code === "billing_not_configured"))
-        setError("Billing is not configured on this deployment yet, so checkout and the customer portal are unavailable. No charge was made. An operator needs to set the Stripe keys and price ids on the API service.");
-      else setError(errMsg(e));
-      setPending(null);
-      qc.invalidateQueries({ queryKey: ["billing"] });
+      setError(e instanceof ApiError && e.code === "billing_not_configured"
+        ? "Razorpay is not configured on this deployment yet. No charge was made. An operator needs to set RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET on the API service."
+        : errMsg(e));
+      setPending(null); qc.invalidateQueries({ queryKey: ["billing"] });
     },
   });
+  const saveProfile = useMutation({
+    mutationFn: () => put("/billing/profile", {
+      gstin: profile.gstin || null, billing_state_code: profile.billing_state_code || null, phone: profile.phone || null }),
+    onSuccess: () => { setNotice("GST billing profile saved. Invoices will carry your GSTIN."); qc.invalidateQueries({ queryKey: ["billing"] }); },
+    onError: (e) => setError(errMsg(e)),
+  });
+
   if (q.isPending) return <Card><Skeleton rows={6} /></Card>;
   if (q.isError) return <ErrorBox error={q.error} retry={() => q.refetch()} />;
   const b = q.data;
   const currentKey = typeof b.plan === "string" ? b.plan : b.plan.key;
   const u = b.usage;
   const overage = typeof u.overage === "object" && u.overage ? Object.entries(u.overage).filter(([, v]) => Number(v) > 0) : [];
+  const inputCls = "w-full rounded-lg border border-line bg-white px-3 py-2 text-sm text-ink outline-none focus:border-cobalt";
   return <div className="space-y-5">
     <div><h2 className="text-lg font-semibold text-ink">Billing</h2>
-      <p className="mt-0.5 text-sm text-muted">Plan, usage against quota, and invoices for this workspace.</p></div>
+      <p className="mt-0.5 text-sm text-muted">Prices in ₹, excl. GST. Pay by UPI, cards or netbanking via Razorpay. Times in IST.</p></div>
     {error && <p role="alert" className="rounded-xl border border-amber/30 bg-amber/5 px-4 py-3 text-sm text-ink">{error}</p>}
-    {!b.billing_configured && <p className="rounded-xl border border-amber/30 bg-amber/5 px-4 py-3 text-sm text-ink">
-      Stripe billing is not configured on this deployment. Plan and usage below are real workspace figures, but checkout and the customer portal will return unavailable until an operator configures Stripe.</p>}
+    {notice && <p className="rounded-xl border border-emerald/30 bg-emerald/5 px-4 py-3 text-sm text-ink">{notice}</p>}
+    {!b.razorpay_configured && <p className="rounded-xl border border-amber/30 bg-amber/5 px-4 py-3 text-sm text-ink">
+      Razorpay is not configured on this deployment. Plan and usage below are real workspace figures, but UPI checkout will return unavailable until an operator sets the Razorpay keys.</p>}
     <Card><CardHead title="Current subscription"
       sub={`Status ${b.subscription.status}${b.subscription.current_period_end ? ` · current period ends ${fmtDay(b.subscription.current_period_end)}` : ""}`} />
       <div className="grid gap-5 p-5 md:grid-cols-3">
@@ -46,50 +92,66 @@ export default function BillingPage() {
         <Meter label="Telemetry events" used={u.telemetry_events} quota={u.telemetry_quota} />
       </div>
       {overage.length > 0 && <div className="border-t border-line px-5 py-3 text-sm text-rose">
-        Overage this period: {overage.map(([k, v]) => `${k.replaceAll("_", " ")} +${Number(v).toLocaleString()}`).join(" · ")}
-      </div>}
-      {canApprove(role) && <div className="border-t border-line px-5 py-4">
-        <Btn variant="ghost" onClick={() => { setError(null); setPending({ kind: "portal", label: "Open billing portal" }); }}>Open billing portal</Btn>
+        Overage this period: {overage.map(([k, v]) => `${k.replaceAll("_", " ")} +${num(Number(v))}`).join(" · ")}
       </div>}
     </Card>
     <div className="grid gap-4 md:grid-cols-3">
       {b.plans.map((p) => {
         const current = p.key === currentKey;
+        const total = Math.round(p.price_paise * 1.18);
         return <Card key={p.key} className={cx("p-5", current && "border-cobalt ring-1 ring-cobalt/30")}>
           <div className="flex items-center justify-between">
             <h3 className="text-sm font-semibold text-ink">{p.name}</h3>
             {current && <span className="rounded-full bg-cobalt/10 px-2 py-0.5 text-[11px] font-medium text-cobalt">Current plan</span>}
           </div>
-          <p className="mt-3 text-3xl font-semibold text-ink">{usd(p.price_usd_month)}<span className="text-sm font-normal text-muted"> / month</span></p>
+          <p className="mt-3 text-3xl font-semibold text-ink">{inr(p.price_inr_month)}<span className="text-sm font-normal text-muted"> / month excl. GST</span></p>
+          <p className="mt-1 text-xs text-muted">{inrPaise(total)} incl. 18% GST</p>
           <ul className="mt-3 space-y-1.5 text-[13px] text-muted">
-            <li>{p.seats.toLocaleString()} seats</li>
-            <li>{p.environments.toLocaleString()} environments</li>
-            <li>{p.telemetry_events.toLocaleString()} telemetry events</li>
+            <li>{num(p.seats)} seats</li>
+            <li>{num(p.environments)} environments</li>
+            <li>{num(p.telemetry_events)} telemetry events</li>
           </ul>
           {canApprove(role) && !current && <Btn className="mt-4 w-full"
-            onClick={() => { setError(null); setPending({ kind: "checkout", plan: p.key, label: `Switch to ${p.name}` }); }}>
-            Switch to {p.name}</Btn>}
+            onClick={() => { setError(null); setNotice(null); setPending({ plan: p.key, label: `Pay for ${p.name} with UPI` }); }}>
+            Pay with UPI / Razorpay</Btn>}
           {!canApprove(role) && <p className="mt-4 text-xs text-muted">An owner or FDE manages plan changes.</p>}
         </Card>;
       })}
     </div>
-    <Card><CardHead title="Invoices" sub="Sandbox invoices are labeled and never charged." />
-      {!b.invoices.length ? <div className="p-5"><Empty title="No invoices yet" sub="Invoices appear here after the first billing period or a plan checkout." /></div>
+    <Card><CardHead title="GST billing profile" sub="GSTIN appears on tax invoices. State decides CGST+SGST vs IGST." />
+      <div className="grid gap-4 p-5 md:grid-cols-3">
+        <label className="text-xs font-medium text-muted">GSTIN (optional)
+          <input className={`${inputCls} mt-1 mono uppercase`} placeholder="29ABCDE1234F1Z5" maxLength={15}
+            value={profile.gstin} onChange={(e) => setProfile({ ...profile, gstin: e.target.value.toUpperCase() })} /></label>
+        <label className="text-xs font-medium text-muted">Billing state code
+          <input className={`${inputCls} mt-1 mono uppercase`} placeholder="KA" maxLength={2}
+            value={profile.billing_state_code} onChange={(e) => setProfile({ ...profile, billing_state_code: e.target.value.toUpperCase() })} /></label>
+        <label className="text-xs font-medium text-muted">Phone (+91)
+          <input className={`${inputCls} mt-1 mono`} placeholder="+919876543210" maxLength={13}
+            value={profile.phone} onChange={(e) => setProfile({ ...profile, phone: e.target.value })} /></label>
+      </div>
+      {canApprove(role) && <div className="border-t border-line px-5 py-4">
+        <Btn variant="ghost" disabled={saveProfile.isPending} onClick={() => saveProfile.mutate()}>Save GST profile</Btn></div>}
+    </Card>
+    <Card><CardHead title="GST invoices" sub="Sandbox invoices are labeled and never charged." />
+      {!b.invoices.length ? <div className="p-5"><Empty title="No invoices yet" sub="Invoices appear here after the first UPI payment or billing period." /></div>
         : <div className="overflow-x-auto"><table className={tableCls}>
-          <thead><tr className="border-b border-line">{["Invoice", "Amount", "Status", "Period", ""].map((h) => <th key={h} className={thCls}>{h}</th>)}</tr></thead>
+          <thead><tr className="border-b border-line">{["Invoice", "Total", "GST breakdown", "Status", "Period"].map((h) => <th key={h} className={thCls}>{h}</th>)}</tr></thead>
           <tbody className="divide-y divide-line">{b.invoices.map((inv) => (
             <tr key={inv.id} className="hover:bg-canvas">
-              <td className={`${tdCls} mono text-xs`}>{inv.number}{inv.sandbox && <span className="ml-2"><Badge value="sandbox" label="Sandbox" /></span>}</td>
-              <td className={`${tdCls} mono text-xs`}>{usd(inv.amount_usd)}</td>
+              <td className={`${tdCls} mono text-xs`}>{inv.number}{inv.sandbox && <span className="ml-2"><Badge value="sandbox" label="Sandbox" /></span>}
+                {inv.gstin && <div className="mt-0.5 text-[11px] text-muted">GSTIN {inv.gstin}</div>}</td>
+              <td className={`${tdCls} mono text-xs`}>{inrPaise(inv.amount_paise)}</td>
+              <td className={`${tdCls} mono text-xs text-muted`}>
+                {inrPaise(inv.subtotal_paise)} + {inv.igst_paise > 0
+                  ? `IGST ${inrPaise(inv.igst_paise)}`
+                  : `CGST ${inrPaise(inv.cgst_paise)} + SGST ${inrPaise(inv.sgst_paise)}`}</td>
               <td className={tdCls}><Badge value={inv.status} /></td>
               <td className={`${tdCls} text-xs text-muted`}>{fmtDay(inv.period_start)} – {fmtDay(inv.period_end)}</td>
-              <td className={tdCls}>{inv.hosted_url && <a className="text-xs font-medium text-cobalt hover:underline" href={inv.hosted_url} target="_blank" rel="noreferrer">View invoice</a>}</td>
             </tr>))}</tbody></table></div>}
     </Card>
-    {pending && <ConfirmModal open title={pending.label} busy={act.isPending}
-      body={pending.kind === "checkout"
-        ? "You will be redirected to Stripe checkout to confirm the plan change. Nothing is charged until you complete checkout there."
-        : "You will be redirected to the Stripe customer portal to manage payment methods and subscription details."}
-      actionLabel="Continue to Stripe" onClose={() => setPending(null)} onConfirm={() => act.mutate()} />}
+    {pending && <ConfirmModal open title={pending.label} busy={pay.isPending}
+      body="Razorpay checkout opens next — pay by UPI, card, netbanking or wallet. Amount includes 18% GST. Nothing is charged until you complete payment there."
+      actionLabel="Open Razorpay checkout" onClose={() => setPending(null)} onConfirm={() => pay.mutate(pending.plan)} />}
   </div>;
 }

@@ -74,14 +74,14 @@ export function Counter({ value, decimals = 0, suffix = "" }: { value: number; d
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
   }, [value, reduce]);
-  return <span className="tnum">{display.toLocaleString(undefined, { minimumFractionDigits: decimals, maximumFractionDigits: decimals })}{suffix}</span>;
+  return <span className="tnum">{display.toLocaleString("en-IN", { minimumFractionDigits: decimals, maximumFractionDigits: decimals })}{suffix}</span>;
 }
 export function Meter({ used, quota, label }: { used: number; quota: number; label: string }) {
   const r = quota > 0 ? used / quota : 0;
   const color = r >= 1 ? "#e11d48" : r >= 0.8 ? "#d97706" : "#2563eb";
   return <div>
     <div className="flex justify-between text-xs"><span className="font-medium text-ink">{label}</span>
-      <span className="mono text-muted">{used.toLocaleString()} / {quota.toLocaleString()}</span></div>
+      <span className="mono text-muted">{used.toLocaleString("en-IN")} / {quota.toLocaleString("en-IN")}</span></div>
     <div className="mt-1.5 h-2 overflow-hidden rounded-full bg-slate-100" role="progressbar" aria-valuenow={Math.round(r * 100)} aria-valuemin={0} aria-valuemax={100} aria-label={label}>
       <motion.div className="h-full rounded-full" style={{ background: color }} initial={{ width: 0 }}
         animate={{ width: `${Math.min(100, r * 100)}%` }} transition={{ duration: 0.6, ease: "easeOut" }} />
@@ -107,7 +107,7 @@ export function Sparkline({ series, height = 72 }: { series: TelemetryPoint[]; h
     </svg>
     <div className="mt-2 flex flex-wrap gap-x-5 gap-y-1 text-[11px] text-muted">
       <span><span className="mr-1 inline-block h-2 w-2 rounded-full bg-cobalt" />Events</span>
-      <span><span className="mr-1 inline-block h-2 w-2 rounded-full bg-rose" />Errors ({totalErrors.toLocaleString()})</span>
+      <span><span className="mr-1 inline-block h-2 w-2 rounded-full bg-rose" />Errors ({totalErrors.toLocaleString("en-IN")})</span>
       <span className="mono">avg latency {avgLat.toFixed(0)} ms</span>
     </div>
   </div>;

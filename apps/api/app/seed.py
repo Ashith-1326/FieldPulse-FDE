@@ -128,7 +128,9 @@ async def seed() -> None:
         session.add_all(incidents)
         for i, months_ago in enumerate((2, 1)):
             start = now - timedelta(days=30 * months_ago)
-            session.add(Invoice(org_id=org.id, number=f"FP-SANDBOX-{1001 + i}", amount_usd=199.0,
+            session.add(Invoice(org_id=org.id, number=f"FP-SANDBOX-{1001 + i}",
+                                amount_paise=2359882, subtotal_paise=1999900, gst_paise=359982,
+                                igst_paise=359982, currency="INR", provider="razorpay",
                                 status="paid", period_start=start, period_end=start + timedelta(days=30),
                                 sandbox=True))
         for action, entity, detail in [

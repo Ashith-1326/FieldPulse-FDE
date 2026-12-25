@@ -49,9 +49,9 @@ Incident: {id,environment_id,environment_name,severity:sev1|sev2|sev3|sev4,sourc
 - POST /incidents/sweep -> drift detection: stale heartbeat (>10m prod) / burn_rate>2 creates incidents (deduped open per env+source) -> {created:[Incident]}
 
 ## Billing
-Plan: {key:starter|growth|enterprise,name,price_usd_month,seats,environments,telemetry_events}
+Plan: {key:starter|growth|enterprise,name,price_inr_month,price_paise,currency:INR,gst_rate_pct,seats,environments,telemetry_events}
 - GET /billing -> {plan,subscription:{status,current_period_end,stripe_customer_id?},usage:{...quotas,overage},plans:[Plan],invoices:[Invoice],billing_configured:boolean}
-Invoice: {id,number,amount_usd,status:paid|open|void,period_start,period_end,sandbox:boolean,hosted_url?}
+Invoice: {id,number,amount_paise,currency,subtotal_paise,gst_paise,cgst_paise,sgst_paise,igst_paise,gstin?,provider,status:paid|open|void,period_start,period_end,sandbox:boolean,hosted_url?}
 - POST /billing/checkout {plan,confirm:true} -> {url} or 503 {code:"billing_not_configured"}
 - POST /billing/portal {confirm:true} -> {url} or 503
 - POST /billing/webhook (Stripe signature verify if STRIPE_WEBHOOK_SECRET; idempotent event id) -> {received,duplicate}

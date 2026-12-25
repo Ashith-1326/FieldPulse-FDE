@@ -22,6 +22,14 @@ services:
         generateValue: true
       - key: CORS_ORIGINS
         value: https://fieldpulse-web.onrender.com
+      - key: RAZORPAY_KEY_ID
+        sync: false
+      - key: RAZORPAY_KEY_SECRET
+        sync: false
+      - key: RAZORPAY_WEBHOOK_SECRET
+        sync: false
+      - key: SELLER_STATE_CODE
+        value: KA
       - key: STRIPE_SECRET_KEY
         sync: false
       - key: STRIPE_WEBHOOK_SECRET

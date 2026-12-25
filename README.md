@@ -6,7 +6,7 @@ environments, ingests telemetry and alert webhooks, runs deployments through
 an approval-gated state machine (`DRAFT → VERIFYING → PROMOTED`, with
 rollback and audit), raises incidents from drift, and produces
 Ed25519-signed evidence bundles for every deployment. Billing is
-plan-gated (starter / growth / enterprise) via Stripe.
+plan-gated (starter / growth / enterprise) via Razorpay (UPI/cards/netbanking, ₹ INR + GST); Stripe optional secondary.
 
 The locked API contract lives in
 [`packages/contracts/CONTRACTS.md`](packages/contracts/CONTRACTS.md); the
@@ -19,7 +19,7 @@ flowchart LR
     subgraph Clients
         WEB[Next.js web console<br/>apps/web]
         AGENT[Client env agents /<br/>alert webhooks]
-        STRIPE[Stripe]
+        RZP[Razorpay UPI]
     end
     subgraph FieldPulse
         API[FastAPI service<br/>apps/api<br/>/api/v1]
@@ -110,7 +110,7 @@ SQLite + in-memory Redis is fine for local evaluation; use Postgres/Redis
 ## Tests
 
 Contract tests run the real app in-process (httpx ASGITransport, throwaway
-SQLite DB, in-memory Redis, no Stripe keys):
+SQLite DB, in-memory Redis, no Razorpay keys):
 
 ```bash
 pip install -r apps/api/requirements.txt -r tests/requirements-dev.txt
@@ -121,7 +121,7 @@ Covered: auth register/login, viewer RBAC denial (403 on writes), tenant
 isolation, deployment state machine (valid flow, 409 on invalid transition,
 approval confirm required), dry-run diff, rollback restoring the previous
 version, bundle sign/verify, telemetry + incident-webhook + Stripe-webhook
-idempotency, plan gating (402), and billing 503 without Stripe keys.
+idempotency, plan gating (402), and billing 503 without Razorpay keys.
 
 ## Environment variables
 
@@ -149,9 +149,9 @@ real secrets.
   incidents are illustrative — no real client systems are connected, and
   "deployments" change FieldPulse's record of a version; they do not push
   code into a client environment unless a real connector is wired up.
-- Invoices shown before Stripe is configured are sandbox records, not real
+- Invoices shown before Razorpay is configured are sandbox records, not real
   charges. Checkout/portal return `503 {code: "billing_not_configured"}`
-  until Stripe keys are set.
+  until Razorpay keys are set.
 - Free-tier hosting (Render) sleeps when idle (~50s cold wake) and the free
   Postgres expires after ~30 days — see
   [`docs/DEPLOY_RENDER.md`](docs/DEPLOY_RENDER.md). Treat the public demo as
@@ -172,3 +172,16 @@ real secrets.
 - [`docs/QA_SCRIPT.md`](docs/QA_SCRIPT.md) — manual QA walkthrough
 - [`docs/THREAT_MODEL.md`](docs/THREAT_MODEL.md) — security model & gaps
 - [`packages/contracts/CONTRACTS.md`](packages/contracts/CONTRACTS.md) — API contract
+
+
+## India billing (₹ / Razorpay / GST)
+- Plans: Starter ₹4,999/mo, Growth ₹19,999/mo, Enterprise ₹79,999/mo, excl. 18% GST.
+  Amounts stored/charged in paise; invoices show CGST+SGST (intra-state) or IGST.
+- Razorpay test mode: Dashboard → Settings → API Keys → generate test keys;
+  set `RAZORPAY_KEY_ID`/`RAZORPAY_KEY_SECRET` in Render env (never git/chat).
+- Webhook: Dashboard → Settings → Webhooks → URL
+  `https://fieldpulse-api.onrender.com/api/v1/billing/razorpay/webhook`,
+  events `payment.captured`, `order.paid`; put its secret in `RAZORPAY_WEBHOOK_SECRET`.
+- UPI test flow: Billing → Pay with UPI / Razorpay → checkout → UPI →
+  test VPA `success@razorpay` (failure: `failure@razorpay`) → plan activates,
+  GST invoice appears. Times display in IST; numbers use en-IN grouping.

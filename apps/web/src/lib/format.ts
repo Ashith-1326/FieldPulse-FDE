@@ -1,7 +1,9 @@
+/** India-first formatting: en-IN grouping, ₹ INR, IST (Asia/Kolkata) times. */
+const IST = "Asia/Kolkata";
 export const fmtDate = (s: string | null | undefined) =>
-  s ? new Date(s).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "—";
+  s ? new Date(s).toLocaleString("en-IN", { timeZone: IST, month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: true }) + " IST" : "—";
 export const fmtDay = (s: string | null | undefined) =>
-  s ? new Date(s).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" }) : "—";
+  s ? new Date(s).toLocaleDateString("en-IN", { timeZone: IST, year: "numeric", month: "short", day: "numeric" }) : "—";
 export function ago(s: string | null | undefined): string {
   if (!s) return "never";
   const d = Date.now() - new Date(s).getTime();
@@ -10,9 +12,11 @@ export function ago(s: string | null | undefined): string {
   if (d < 86_400_000) return `${Math.floor(d / 3_600_000)}h ago`;
   return `${Math.floor(d / 86_400_000)}d ago`;
 }
-export const num = (n: number) => n.toLocaleString(undefined, { maximumFractionDigits: 2 });
+export const num = (n: number) => n.toLocaleString("en-IN", { maximumFractionDigits: 2 });
 export const pct = (n: number) => `${n.toFixed(2)}%`;
-export const usd = (n: number) => `$${n.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+export const inr = (rupees: number) =>
+  "₹" + rupees.toLocaleString("en-IN", { minimumFractionDigits: Number.isInteger(rupees) ? 0 : 2, maximumFractionDigits: 2 });
+export const inrPaise = (paise: number) => inr(paise / 100);
 export function countdown(deadline: string | null, now: number): { label: string; overdue: boolean } {
   if (!deadline) return { label: "no deadline", overdue: false };
   const d = new Date(deadline).getTime() - now;

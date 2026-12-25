@@ -39,9 +39,9 @@ export interface Overview {
   usage: Usage; recent_deployments: Deployment[]; recent_incidents: Incident[];
   telemetry_series: TelemetryPoint[]; sandbox: boolean;
 }
-export interface Plan { key: "starter" | "growth" | "enterprise"; name: string; price_usd_month: number; seats: number; environments: number; telemetry_events: number }
-export interface Invoice { id: string; number: string; amount_usd: number; status: "paid" | "open" | "void"; period_start: string; period_end: string; sandbox: boolean; hosted_url?: string }
-export interface Billing { plan: Plan | string; subscription: { status: string; current_period_end: string | null; stripe_customer_id?: string }; usage: Usage & Record<string, unknown>; plans: Plan[]; invoices: Invoice[]; billing_configured: boolean }
+export interface Plan { key: "starter" | "growth" | "enterprise"; name: string; price_inr_month: number; price_paise: number; currency: "INR"; gst_rate_pct: number; seats: number; environments: number; telemetry_events: number }
+export interface Invoice { id: string; number: string; amount_paise: number; currency: string; subtotal_paise: number; gst_paise: number; cgst_paise: number; sgst_paise: number; igst_paise: number; gstin?: string | null; provider?: string; status: "paid" | "open" | "void"; period_start: string; period_end: string; sandbox: boolean; hosted_url?: string }
+export interface Billing { plan: Plan | string; subscription: { status: string; current_period_end: string | null; stripe_customer_id?: string }; usage: Usage & Record<string, unknown>; plans: Plan[]; invoices: Invoice[]; billing_configured: boolean; provider?: string; currency?: string; gst_rate_pct?: number; razorpay_configured?: boolean; razorpay_key_id?: string | null; stripe_configured?: boolean; profile?: { gstin: string | null; billing_state_code: string | null; phone: string | null } }
 export interface Member { user_id: string; email: string; role: Role; created_at: string }
 export interface ApiKey { id: string; name: string; scopes: string[]; prefix: string; created_at: string; last_used_at: string | null }
 export interface AuditLog { id: string; actor_email: string; action: string; entity_type: string; entity_id: string; detail: string | Record<string, unknown> | null; created_at: string }
