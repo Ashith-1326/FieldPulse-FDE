@@ -1,0 +1,16 @@
+# Build context hygiene: never send secrets, venvs, DBs or caches to the
+# builder (the Dockerfile COPYs an allowlist, but context still leaks via
+# build cache / debug output and busts layer caching).
+.env
+.env.*
+.venv
+venv
+__pycache__
+*.py[cod]
+.pytest_cache
+*.db
+*.sqlite
+*.sqlite3
+*.pem
+*.key
+README.md

@@ -61,6 +61,7 @@ export default function SettingsPage() {
     <Card><CardHead title="Members and roles"
       sub="Owners manage members. FDEs and client admins can write; viewers are read-only. Seat limits are plan-gated." />
       {members.isPending ? <Skeleton rows={3} /> : members.isError ? <div className="p-5"><ErrorBox error={members.error} retry={() => members.refetch()} /></div>
+        : !members.data.length ? <div className="p-5"><Empty title="No members found" sub="Workspace members and their roles will appear here." /></div>
         : <div className="overflow-x-auto"><table className={tableCls}>
             <thead><tr className="border-b border-line">{["Member", "Role", "Joined", ""].map((h) => <th key={h} className={thCls}>{h}</th>)}</tr></thead>
             <tbody className="divide-y divide-line">{members.data.map((m, idx) => (
@@ -77,7 +78,7 @@ export default function SettingsPage() {
                 <td className={tdCls}>{isOwner && m.email !== user?.email &&
                   <Btn variant="ghost" onClick={() => setRemoveMember(m)}>Remove</Btn>}</td>
               </motion.tr>))}</tbody></table></div>}
-      {isOwner && <form className="grid gap-3 border-t border-line p-5 sm:grid-cols-4"
+      {isOwner && <form className="grid gap-3 border-t border-line p-5 sm:grid-cols-2 lg:grid-cols-4"
         onSubmit={(e: FormEvent) => { e.preventDefault(); addMember.mutate(); }}>
         <Field label="New member email"><input className={inputCls} type="email" required value={memberForm.email}
           onChange={(e) => setMemberForm((f) => ({ ...f, email: e.target.value }))} /></Field>
@@ -95,7 +96,10 @@ export default function SettingsPage() {
         <p className="text-sm font-semibold text-ink">Copy this key now — it will not be shown again</p>
         <div className="mt-2 flex flex-wrap items-center gap-2">
           <code className="mono rounded-lg border border-line bg-white px-3 py-2 text-xs break-all">{newKey}</code>
-          <Btn variant="soft" onClick={async () => { await navigator.clipboard.writeText(newKey); setCopied(true); }}>
+          <Btn variant="soft" onClick={async () => {
+            try { await navigator.clipboard.writeText(newKey); setCopied(true); }
+            catch { setError("Copy failed — select the key text and copy it manually before dismissing."); }
+          }}>
             {copied ? "Copied" : "Copy key"}</Btn>
           <Btn variant="ghost" onClick={() => setNewKey(null)}>Dismiss</Btn>
         </div>
@@ -135,12 +139,15 @@ export default function SettingsPage() {
     <Card><CardHead title="Account security"
       sub="Sessions use HttpOnly cookies with rotating, revocable refresh tokens. Add an authenticator app for MFA." />
       <div className="space-y-4 p-5">
-        <p className="text-sm text-muted">MFA status: <span className="font-medium text-ink">{me.data?.mfa_enabled ? "enabled" : "not enabled"}</span></p>
+        <p className="text-sm text-muted">MFA status: <span className="font-medium text-ink">
+          {me.isPending ? "checking…" : me.isError ? "could not load" : me.data?.mfa_enabled ? "enabled" : "not enabled"}</span>
+          {me.isError && <> — {errMsg(me.error)}{" "}
+            <button type="button" className="font-medium text-cobalt underline" onClick={() => me.refetch()}>Retry</button></>}</p>
         {recoveryCodes && <div className="rounded-xl border border-amber/30 bg-amber/5 px-4 py-3">
           <p className="text-sm font-semibold text-ink">Recovery codes — shown once, store offline</p>
           <p className="mono mt-2 grid grid-cols-2 gap-1 text-xs sm:grid-cols-4">{recoveryCodes.map((c) => <span key={c}>{c}</span>)}</p>
           <Btn variant="ghost" onClick={() => setRecoveryCodes(null)}>Dismiss</Btn></div>}
-        {!me.data?.mfa_enabled && !mfaSecret &&
+        {me.isSuccess && !me.data?.mfa_enabled && !mfaSecret &&
           <Btn onClick={() => enrollMfa.mutate()} disabled={enrollMfa.isPending}>
             {enrollMfa.isPending ? "Starting…" : "Set up authenticator MFA"}</Btn>}
         {mfaSecret && <form className="space-y-3" onSubmit={(e: FormEvent) => { e.preventDefault(); verifyMfa.mutate(); }}>

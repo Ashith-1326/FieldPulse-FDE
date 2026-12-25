@@ -20,12 +20,12 @@ export function CardHead({ title, sub, action }: { title: string; sub?: string; 
 }
 const tones: Record<string, string> = {
   healthy: "bg-emerald/10 text-emerald", PROMOTED: "bg-emerald/10 text-emerald", paid: "bg-emerald/10 text-emerald", resolved: "bg-emerald/10 text-emerald",
-  degraded: "bg-amber/10 text-amber", VERIFYING: "bg-amber/10 text-amber", acknowledged: "bg-amber/10 text-amber", open: "bg-amber/10 text-amber",
+  degraded: "bg-amber/10 text-[#92400e]", VERIFYING: "bg-amber/10 text-[#92400e]", acknowledged: "bg-amber/10 text-[#92400e]", open: "bg-amber/10 text-[#92400e]",
   down: "bg-rose/10 text-rose", FAILED: "bg-rose/10 text-rose", sev1: "bg-rose/10 text-rose",
-  sev2: "bg-amber/10 text-amber", ROLLED_BACK: "bg-rose/10 text-rose",
+  sev2: "bg-amber/10 text-[#92400e]", ROLLED_BACK: "bg-rose/10 text-rose",
   DRAFT: "bg-cobalt/10 text-cobalt", AUDITED: "bg-violet/10 text-violet", sev3: "bg-cobalt/10 text-cobalt",
   unknown: "bg-slate-100 text-muted", sev4: "bg-slate-100 text-muted", void: "bg-slate-100 text-muted",
-  production: "bg-violet/10 text-violet", staging: "bg-slate-100 text-muted", sandbox: "bg-amber/10 text-amber",
+  production: "bg-violet/10 text-violet", staging: "bg-slate-100 text-muted", sandbox: "bg-amber/10 text-[#92400e]",
 };
 export function Badge({ value, label, layoutId }: { value: string; label?: string; layoutId?: string }) {
   const { reduced, spring } = useMotion();
@@ -37,8 +37,8 @@ export function Badge({ value, label, layoutId }: { value: string; label?: strin
 export function Btn({ children, onClick, variant = "primary", disabled, type = "button", className }: {
   children: ReactNode; onClick?: () => void; variant?: "primary" | "ghost" | "danger" | "soft"; disabled?: boolean; type?: "button" | "submit"; className?: string;
 }) {
-  const v = { primary: "bg-cobalt text-white hover:bg-[#1d4ed8]", ghost: "border border-line bg-white text-ink hover:bg-canvas",
-    danger: "bg-rose text-white hover:bg-[#be123c]", soft: "bg-cobalt/10 text-cobalt hover:bg-cobalt/15" }[variant];
+  const v = { primary: "bg-cobalt text-white hover:bg-[#1e40af]", ghost: "border border-line bg-white text-ink hover:bg-canvas",
+    danger: "bg-rose text-white hover:bg-[#9f1239]", soft: "bg-cobalt/10 text-cobalt hover:bg-cobalt/15" }[variant];
   const { reduced } = useMotion();
   return <motion.button type={type} disabled={disabled} onClick={onClick}
     whileTap={reduced || disabled ? undefined : { scale: 0.98 }}
@@ -50,7 +50,7 @@ export function Field({ label, children, hint }: { label: string; children: Reac
   return <label className="block"><span className="mb-1 block text-xs font-medium text-ink">{label}</span>{children}
     {hint && <span className="mt-1 block text-[11px] text-muted">{hint}</span>}</label>;
 }
-export const inputCls = "w-full rounded-lg border border-line bg-white px-3 py-2 text-sm text-ink placeholder:text-slate-400";
+export const inputCls = "w-full rounded-lg border border-line bg-white px-3 py-2 text-sm text-ink placeholder:text-slate-500";
 export function ErrorBox({ error, retry }: { error: unknown; retry?: () => void }) {
   return <div role="alert" className="rounded-xl border border-rose/25 bg-rose/5 px-4 py-3 text-sm text-rose">
     <p className="font-medium">Could not load this data</p><p className="mt-0.5 text-[13px]">{errMsg(error)}</p>
@@ -67,7 +67,7 @@ export function Skeleton({ rows = 4 }: { rows?: number }) {
 }
 export function Counter({ value, decimals = 0, suffix = "", prefix = "" }: { value: number; decimals?: number; suffix?: string; prefix?: string }) {
   const { reduced: reduce, dur } = useMotion();
-  const [display, setDisplay] = useState(reduce ? value : 0);
+  const [display, setDisplay] = useState(0);
   const from = useRef(0);
   useEffect(() => {
     if (reduce) { setDisplay(value); return; }
@@ -86,7 +86,7 @@ export function Counter({ value, decimals = 0, suffix = "", prefix = "" }: { val
 export function Meter({ used, quota, label }: { used: number; quota: number; label: string }) {
   const { dur } = useMotion();
   const r = quota > 0 ? used / quota : 0;
-  const color = r >= 1 ? "#e11d48" : r >= 0.8 ? "#d97706" : "#2563eb";
+  const color = r >= 1 ? "#be123c" : r >= 0.8 ? "#b45309" : "#1d4ed8";
   return <div>
     <div className="flex justify-between text-xs"><span className="font-medium text-ink">{label}</span>
       <span className="mono text-muted">{used.toLocaleString("en-IN")} / {quota.toLocaleString("en-IN")}</span></div>
@@ -144,7 +144,7 @@ export function Sparkline({ series, height = 72 }: { series: TelemetryPoint[]; h
       </svg>
       {hp && hover != null && (
         <div className="mono pointer-events-none absolute -top-1 z-10 -translate-x-1/2 rounded-lg border border-line bg-white px-2 py-1 text-[11px] whitespace-nowrap text-ink shadow-md"
-          style={{ left: `${(X(hover) / w) * 100}%` }}>
+          style={{ left: `clamp(76px, ${(X(hover) / w) * 100}%, calc(100% - 76px))` }}>
           {hp.events.toLocaleString("en-IN")} events · {hp.errors} errors · {hp.avg_latency_ms.toFixed(0)} ms
         </div>
       )}
@@ -159,13 +159,16 @@ export function Sparkline({ series, height = 72 }: { series: TelemetryPoint[]; h
 export function Drawer({ open, onClose, title, sub, children, morphId }: { open: boolean; onClose: () => void; title: string; sub?: string; children: ReactNode; morphId?: string }) {
   const { reduced: reduce, spring } = useMotion();
   useEffect(() => {
+    if (!open) return;
     const fn = (e: KeyboardEvent) => e.key === "Escape" && onClose();
-    if (open) window.addEventListener("keydown", fn);
-    return () => window.removeEventListener("keydown", fn);
+    window.addEventListener("keydown", fn);
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => { window.removeEventListener("keydown", fn); document.body.style.overflow = prev; };
   }, [open, onClose]);
   return <AnimatePresence>{open && <>
     <motion.div className="fixed inset-0 z-40 bg-ink/30" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} onClick={onClose} />
-    <motion.aside role="dialog" aria-label={title} className="fixed inset-y-0 right-0 z-50 flex w-full max-w-xl flex-col bg-white shadow-2xl"
+    <motion.aside role="dialog" aria-modal="true" aria-label={title} className="fixed inset-y-0 right-0 z-50 flex w-full max-w-xl flex-col bg-white shadow-2xl"
       initial={{ x: reduce ? 0 : "100%" }} animate={{ x: 0 }} exit={{ x: reduce ? 0 : "100%" }}
       transition={reduce ? { duration: 0 } : { type: "spring", stiffness: 320, damping: 34 }}>
       <header className="flex items-start justify-between border-b border-line px-5 py-4">
@@ -184,9 +187,17 @@ export function Drawer({ open, onClose, title, sub, children, morphId }: { open:
 }
 export function Modal({ open, onClose, title, children }: { open: boolean; onClose: () => void; title: string; children: ReactNode }) {
   const { reduced: reduce, amp, dur } = useMotion();
+  useEffect(() => {
+    if (!open) return;
+    const fn = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    window.addEventListener("keydown", fn);
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => { window.removeEventListener("keydown", fn); document.body.style.overflow = prev; };
+  }, [open, onClose]);
   return <AnimatePresence>{open && <>
     <motion.div className="fixed inset-0 z-50 bg-ink/35" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} onClick={onClose} />
-    <div className="fixed inset-0 z-[60] grid place-items-center p-4 pointer-events-none">
+    <div className="fixed inset-0 z-[60] grid place-items-center overflow-y-auto p-4 pointer-events-none">
       <motion.div role="dialog" aria-modal="true" aria-label={title} className="pointer-events-auto w-full max-w-md rounded-2xl border border-line bg-white p-5 shadow-2xl"
         initial={{ opacity: 0, scale: reduce ? 1 : 1 - 0.03 * amp, y: reduce ? 0 : 8 * amp }} animate={{ opacity: 1, scale: 1, y: 0 }} exit={{ opacity: 0, scale: reduce ? 1 : 0.98 }}
         transition={{ duration: dur(0.18) }}>

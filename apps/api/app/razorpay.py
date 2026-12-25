@@ -29,3 +29,17 @@ def verify_webhook_signature(raw: bytes, signature: str) -> bool:
         return False
     expected = hmac.new(settings.razorpay_webhook_secret.encode(), raw, hashlib.sha256).hexdigest()
     return bool(signature) and hmac.compare_digest(expected, signature)
+
+async def fetch_order(order_id: str) -> dict:
+    async with httpx.AsyncClient(timeout=20) as client:
+        resp = await client.get(f"{API_BASE}/orders/{order_id}",
+            auth=(settings.razorpay_key_id, settings.razorpay_key_secret))
+        resp.raise_for_status()
+        return resp.json()
+
+async def fetch_payment(payment_id: str) -> dict:
+    async with httpx.AsyncClient(timeout=20) as client:
+        resp = await client.get(f"{API_BASE}/payments/{payment_id}",
+            auth=(settings.razorpay_key_id, settings.razorpay_key_secret))
+        resp.raise_for_status()
+        return resp.json()

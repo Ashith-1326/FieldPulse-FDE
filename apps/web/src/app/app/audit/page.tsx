@@ -22,9 +22,9 @@ export default function AuditPage() {
   const params = new URLSearchParams({ limit: String(limit) });
   if (entity) params.set("entity_type", entity);
   const q = useQuery({ queryKey: ["audit", entity, limit], queryFn: () => api<AuditLog[]>(`/audit?${params}`) });
-  const lookup = useMutation({ mutationFn: (id: string) => api<Bundle>(`/bundles/${id}`),
+  const lookup = useMutation({ mutationFn: (id: string) => api<Bundle>(`/bundles/${encodeURIComponent(id)}`),
     onSuccess: (b) => { setBundle(b); setBundleMsg(null); }, onError: (e) => { setBundle(null); setBundleMsg(errMsg(e)); } });
-  const verify = useMutation({ mutationFn: (id: string) => post<{ valid: boolean; sha256_matches: boolean; signature_valid: boolean }>(`/bundles/${id}/verify`, {}),
+  const verify = useMutation({ mutationFn: (id: string) => post<{ valid: boolean; sha256_matches: boolean; signature_valid: boolean }>(`/bundles/${encodeURIComponent(id)}/verify`, {}),
     onSuccess: (r) => { setVerifyResult(r); setBundleMsg(r.valid ? "Bundle verified: SHA-256 matches the manifest and the Ed25519 signature is valid."
       : `Bundle verification failed: sha256_matches=${r.sha256_matches}, signature_valid=${r.signature_valid}.`); },
     onError: (e) => setBundleMsg(errMsg(e)) });
@@ -60,7 +60,7 @@ export default function AuditPage() {
     <Card><CardHead title="Evidence bundles"
       sub="Deployment bundles are JSON evidence manifests hashed with SHA-256 and signed with Ed25519. Paste a bundle id to inspect, download or verify one." />
       <form className="flex flex-wrap items-end gap-3 p-5" onSubmit={(e: FormEvent) => { e.preventDefault(); if (bundleId.trim()) lookup.mutate(bundleId.trim()); }}>
-        <div className="min-w-64 flex-1"><Field label="Bundle id">
+        <div className="min-w-0 flex-1 basis-64"><Field label="Bundle id">
           <input className={`${inputCls} mono text-xs`} value={bundleId} onChange={(e) => setBundleId(e.target.value)} placeholder="Bundle id from a deployment export" /></Field></div>
         <Btn type="submit" disabled={!bundleId.trim() || lookup.isPending}>{lookup.isPending ? "Looking up…" : "Look up bundle"}</Btn>
         {bundle && <>

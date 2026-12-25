@@ -1,2 +1,15 @@
 node_modules
 .next
+# Never let a local env file into the build: Next loads .env* at build
+# time and inlines NEXT_PUBLIC_* values into the shipped bundle.
+.env
+.env.*
+!.env.example
+.git
+.vercel
+coverage
+*.log
+*.tsbuildinfo
+*.pem
+*.key
+README.md

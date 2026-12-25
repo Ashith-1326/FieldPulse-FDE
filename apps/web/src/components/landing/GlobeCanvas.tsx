@@ -8,18 +8,18 @@ import { useEffect, useRef } from "react";
  * offscreen or tab-hidden, static single frame under reduced motion.
  */
 const COLORS = ["#2563eb", "#7c3aed", "#059669", "#d97706"] as const;
-type Node = { lat: number; lon: number; color: string; label: string };
+type Node = { lat: number; lon: number; color: string };
 const NODES: Node[] = [
-  { lat: 28, lon: 77, color: COLORS[0], label: "Mumbai" },
-  { lat: 51, lon: 0, color: COLORS[1], label: "London" },
-  { lat: 37, lon: -122, color: COLORS[2], label: "San Francisco" },
-  { lat: 40, lon: -74, color: COLORS[0], label: "New York" },
-  { lat: 1, lon: 104, color: COLORS[3], label: "Singapore" },
-  { lat: 35, lon: 139, color: COLORS[1], label: "Tokyo" },
-  { lat: -33, lon: 151, color: COLORS[2], label: "Sydney" },
-  { lat: 50, lon: 8, color: COLORS[3], label: "Frankfurt" },
-  { lat: -23, lon: -46, color: COLORS[0], label: "São Paulo" },
-  { lat: 25, lon: 55, color: COLORS[2], label: "Dubai" },
+  { lat: 28, lon: 77, color: COLORS[0] },
+  { lat: 51, lon: 0, color: COLORS[1] },
+  { lat: 37, lon: -122, color: COLORS[2] },
+  { lat: 40, lon: -74, color: COLORS[0] },
+  { lat: 1, lon: 104, color: COLORS[3] },
+  { lat: 35, lon: 139, color: COLORS[1] },
+  { lat: -33, lon: 151, color: COLORS[2] },
+  { lat: 50, lon: 8, color: COLORS[3] },
+  { lat: -23, lon: -46, color: COLORS[0] },
+  { lat: 25, lon: 55, color: COLORS[2] },
 ];
 const ARCS: [number, number][] = [[0, 4], [0, 1], [0, 9], [1, 3], [3, 2], [2, 5], [4, 5], [5, 6], [1, 7], [7, 9], [3, 8], [4, 6]];
 
@@ -41,13 +41,8 @@ export default function GlobeCanvas({ reduced }: { reduced: boolean }) {
       dpr = Math.min(window.devicePixelRatio || 1, 2);
       w = r.width; h = r.height;
       canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr);
+      if (reduced) draw(start + 4000); // resizing clears the canvas: repaint the static frame
     };
-    resize();
-    const ro = new ResizeObserver(resize); ro.observe(canvas);
-    const io = new IntersectionObserver(([e]) => { visible = !!e?.isIntersecting; }, { threshold: 0.05 });
-    io.observe(canvas);
-    const onVis = () => { running = !document.hidden; };
-    document.addEventListener("visibilitychange", onVis);
 
     const project = (lat: number, lon: number, cx: number, cy: number, R: number) => {
       const la = (lat * Math.PI) / 180, lo = (lon * Math.PI) / 180 + yaw;
@@ -129,24 +124,33 @@ export default function GlobeCanvas({ reduced }: { reduced: boolean }) {
       });
     };
 
-    if (reduced) { draw(start + 4000); return () => { ro.disconnect(); io.disconnect(); document.removeEventListener("visibilitychange", onVis); }; }
     let last = performance.now();
     const loop = (now: number) => {
-      raf = requestAnimationFrame(loop);
-      if (!running || !visible) { last = now; return; }
+      raf = 0;
+      if (!running || !visible) return; // truly paused: no rAF spinning offscreen/hidden
       const dt = Math.min((now - last) / 1000, 0.05); last = now;
       const p = pointer.current;
       p.x += (p.tx - p.x) * 0.05; p.y += (p.ty - p.y) * 0.05;
       yaw += dt * (0.07 + p.x * 0.25);
       pitch += ((0.32 + p.y * 0.35) - pitch) * 0.05;
       draw(now);
+      raf = requestAnimationFrame(loop);
     };
-    raf = requestAnimationFrame(loop);
+    const kick = () => {
+      if (!reduced && running && visible && !raf) { last = performance.now(); raf = requestAnimationFrame(loop); }
+    };
+    resize();
+    const ro = new ResizeObserver(resize); ro.observe(canvas);
+    const io = new IntersectionObserver(([e]) => { visible = !!e?.isIntersecting; kick(); }, { threshold: 0.05 });
+    io.observe(canvas);
+    const onVis = () => { running = !document.hidden; kick(); };
+    document.addEventListener("visibilitychange", onVis);
+    kick();
     return () => { cancelAnimationFrame(raf); ro.disconnect(); io.disconnect(); document.removeEventListener("visibilitychange", onVis); };
   }, [reduced]);
 
   return (
-    <canvas ref={ref} aria-hidden="true" className="h-full w-full"
+    <canvas ref={ref} aria-hidden="true" className="h-full w-full rounded-full bg-[radial-gradient(circle_at_35%_35%,rgba(37,99,235,.12),rgba(124,58,237,.05)_65%,transparent)]"
       onPointerMove={(e) => {
         const r = e.currentTarget.getBoundingClientRect();
         pointer.current.tx = ((e.clientX - r.left) / r.width - 0.5) * 2;

@@ -68,15 +68,23 @@ def iso(dt: datetime | None) -> str | None:
 
 def audit(session: AsyncSession, org_id: str, actor: str, action: str,
           entity_type: str, entity_id: str = "", detail: str = "") -> None:
-    session.add(AuditLog(org_id=org_id, actor_email=actor, action=action,
-                         entity_type=entity_type, entity_id=str(entity_id), detail=detail))
+    from app.sanitize import sanitize_untrusted
+    session.add(AuditLog(org_id=org_id, actor_email=str(actor)[:320], action=action,
+                         entity_type=entity_type, entity_id=str(entity_id)[:64],
+                         detail=sanitize_untrusted(detail, 1000)))
+
+async def lock_org(session: AsyncSession, org_id: str) -> None:
+    """Serialize quota/seat/owner-count checks per org (FOR UPDATE on PG;
+    a no-op clause on SQLite where the single writer serializes anyway)."""
+    await session.execute(select(Org.id).where(Org.id == org_id).with_for_update())
 
 def user_out(u: User) -> dict:
     return {"id": u.id, "email": u.email, "created_at": iso(u.created_at)}
 def org_out(o: Org) -> dict:
+    # GSTIN/phone are billing PII: only the approve-gated /billing profile
+    # exposes them, not every member's /auth/me.
     return {"id": o.id, "name": o.name, "slug": o.slug, "plan": o.plan,
-            "sandbox": o.sandbox, "created_at": iso(o.created_at),
-            "gstin": o.gstin, "billing_state_code": o.billing_state_code, "phone": o.phone}
+            "sandbox": o.sandbox, "created_at": iso(o.created_at)}
 
 async def env_sla(session: AsyncSession, env: Environment, days: int = 7) -> tuple[float, float]:
     """(uptime_pct, burn_rate) from telemetry error rate vs SLA target over window."""
@@ -160,28 +168,25 @@ async def usage_out(session: AsyncSession, org: Org) -> dict:
 
 async def telemetry_series(session: AsyncSession, org_id: str,
                            environment_id: str | None = None, days: int = 7) -> list[dict]:
+    """SQL-side daily aggregate (never loads raw events into memory)."""
+    from sqlalchemy import case
+    days = min(31, max(1, days))
     since = (utcnow() - timedelta(days=days - 1)).replace(hour=0, minute=0, second=0, microsecond=0)
-    q = select(TelemetryEvent).where(TelemetryEvent.org_id == org_id, TelemetryEvent.received_at >= since)
+    day = func.date(TelemetryEvent.received_at)
+    q = (select(day.label("d"), func.count().label("n"),
+                func.sum(case((TelemetryEvent.error.is_(True), 1), else_=0)).label("errs"),
+                func.avg(TelemetryEvent.latency_ms).label("avg_lat"))
+         .where(TelemetryEvent.org_id == org_id, TelemetryEvent.received_at >= since))
     if environment_id:
         q = q.where(TelemetryEvent.environment_id == environment_id)
-    events = (await session.execute(q)).scalars().all()
-    buckets: dict[str, dict] = {}
-    for i in range(days):
-        day = (since + timedelta(days=i)).date().isoformat()
-        buckets[day] = {"ts": day, "events": 0, "errors": 0, "_lat": 0.0, "_lat_n": 0}
-    for e in events:
-        ts = e.received_at if e.received_at.tzinfo else e.received_at.replace(tzinfo=timezone.utc)
-        b = buckets.get(ts.date().isoformat())
-        if b is None:
-            continue
-        b["events"] += 1
-        b["errors"] += 1 if e.error else 0
-        if e.latency_ms is not None:
-            b["_lat"] += e.latency_ms; b["_lat_n"] += 1
+    rows = {str(r.d)[:10]: r for r in (await session.execute(q.group_by(day))).all()}
     out = []
-    for b in buckets.values():
-        out.append({"ts": b["ts"], "events": b["events"], "errors": b["errors"],
-                    "avg_latency_ms": round(b["_lat"] / b["_lat_n"], 1) if b["_lat_n"] else 0})
+    for i in range(days):
+        key = (since + timedelta(days=i)).date().isoformat()
+        r = rows.get(key)
+        out.append({"ts": key, "events": int(r.n) if r else 0,
+                    "errors": int(r.errs or 0) if r else 0,
+                    "avg_latency_ms": round(float(r.avg_lat), 1) if r and r.avg_lat is not None else 0})
     return out
 
 def new_incident(org_id: str, environment_id: str | None, severity: str, source: str,

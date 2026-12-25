@@ -2,6 +2,7 @@
 import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { api } from "@/lib/api";
 import {
   AnimatePresence, motion, useMotionValue, useReducedMotion, useScroll,
   useSpring, useTransform,
@@ -73,8 +74,8 @@ function Headline({ reduce }: { reduce: boolean }) {
   );
 }
 
-function useTicker(target: number, reduce: boolean, live = false) {
-  const [v, setV] = useState(reduce ? target : 0);
+function useTicker(target: number, reduce: boolean) {
+  const [v, setV] = useState(0); // deterministic SSR/hydration initial
   useEffect(() => {
     if (reduce) { setV(target); return; }
     const t0 = performance.now();
@@ -85,9 +86,8 @@ function useTicker(target: number, reduce: boolean, live = false) {
       if (u < 1) raf = requestAnimationFrame(step);
     };
     raf = requestAnimationFrame(step);
-    const iv = live ? setInterval(() => setV((s) => s + Math.floor(Math.random() * 4)), 2400) : undefined;
-    return () => { cancelAnimationFrame(raf); if (iv) clearInterval(iv); };
-  }, [target, reduce, live]);
+    return () => cancelAnimationFrame(raf);
+  }, [target, reduce]);
   return v;
 }
 
@@ -114,14 +114,21 @@ function Sparkline({ points, color, reduce }: { points: string; color: string; r
 
 function BentoCard({ title, body, children, span }: { title: string; body: string; children?: ReactNode; span?: string }) {
   const ref = useRef<HTMLDivElement>(null);
-  const [pos, setPos] = useState({ x: -400, y: -400 });
+  const raf = useRef(0);
+  useEffect(() => () => cancelAnimationFrame(raf.current), []);
+  const paint = (x: number, y: number) => {
+    cancelAnimationFrame(raf.current);
+    raf.current = requestAnimationFrame(() => {
+      if (ref.current) ref.current.style.backgroundImage =
+        `radial-gradient(280px circle at ${x}px ${y}px, rgba(37,99,235,.09), transparent 65%)`;
+    });
+  };
   return (
     <div ref={ref} onPointerMove={(e) => {
       const r = ref.current!.getBoundingClientRect();
-      setPos({ x: e.clientX - r.left, y: e.clientY - r.top });
-    }} onPointerLeave={() => setPos({ x: -400, y: -400 })}
-      className={`relative overflow-hidden rounded-3xl border border-line bg-white p-6 ${span ?? ""}`}
-      style={{ backgroundImage: `radial-gradient(280px circle at ${pos.x}px ${pos.y}px, rgba(37,99,235,.09), transparent 65%)` }}>
+      paint(e.clientX - r.left, e.clientY - r.top);
+    }} onPointerLeave={() => paint(-400, -400)}
+      className={`relative overflow-hidden rounded-3xl border border-line bg-white p-6 ${span ?? ""}`}>
       <h3 className="text-base font-semibold text-ink">{title}</h3>
       <p className="mt-1.5 text-sm leading-relaxed text-muted">{body}</p>
       {children}
@@ -137,11 +144,14 @@ const TABS = [
 
 export default function Landing() {
   const router = useRouter();
-  const reduce = useReducedMotion() ?? false;
+  const osReduce = useReducedMotion() ?? false;
+  const [mounted, setMounted] = useState(false);
+  useEffect(() => { setMounted(true); }, []);
+  const reduce = mounted && osReduce; // server + first client render agree
   const [leaving, setLeaving] = useState(false);
   const [tab, setTab] = useState<(typeof TABS)[number]["key"]>("deployments");
   const [copied, setCopied] = useState("");
-  const events = useTicker(540, reduce, true);
+  
   const states = useTicker(5, reduce);
   const envs = useTicker(3, reduce);
   const deckRef = useRef<HTMLDivElement>(null);
@@ -152,15 +162,20 @@ export default function Landing() {
   const sTiltX = useSpring(tiltX, { stiffness: 160, damping: 20 });
   const sTiltY = useSpring(tiltY, { stiffness: 160, damping: 20 });
 
+  const entering = useRef(false);
   const enter = async () => {
+    if (entering.current) return;
+    entering.current = true;
     let dest = "/login";
-    try { const r = await fetch("/api/v1/auth/me", { credentials: "include" }); if (r.ok) dest = "/app"; } catch { /* signed out */ }
+    try { await api("/auth/me"); dest = "/app"; } catch { /* signed out or API unreachable: login surfaces the error */ }
     if (reduce) { router.push(dest); return; }
     setLeaving(true);
     setTimeout(() => router.push(dest), 320);
   };
   const copy = async (label: string, text: string) => {
-    try { await navigator.clipboard.writeText(text); setCopied(label); setTimeout(() => setCopied(""), 1600); } catch { /* clipboard unavailable */ }
+    try { await navigator.clipboard.writeText(text); setCopied(label); }
+    catch { setCopied(`failed:${label}`); }
+    setTimeout(() => setCopied(""), 2000);
   };
   const activeTab = TABS.find((t) => t.key === tab)!;
 
@@ -199,7 +214,7 @@ export default function Landing() {
           <a className="hover:text-ink" href="#demo">Live demo</a>
         </nav>
         <div className="flex items-center gap-2">
-          <button type="button" onClick={enter} className="rounded-xl px-4 py-2 text-sm font-semibold text-ink hover:bg-white">Sign in</button>
+          <button type="button" onClick={enter} className="hidden rounded-xl px-4 py-2 text-sm font-semibold text-ink hover:bg-white sm:block">Sign in</button>
           <button type="button" onClick={enter} className="rounded-xl bg-cobalt px-4 py-2 text-sm font-semibold text-white">Enter Console</button>
         </div>
       </header>
@@ -236,7 +251,7 @@ export default function Landing() {
             <Pill reduce={reduce} delay={1.05} className="left-0 top-[12%]" value={`${envs} environments`} label="sandbox tenant, labeled in-app" />
             <Pill reduce={reduce} delay={1.2} className="right-0 top-[30%]" value={`${states}-state machine`} label="draft to audited rollback" />
             <Pill reduce={reduce} delay={1.35} className="bottom-[14%] left-[4%]" value="SLA burn-rate" label="tracked per environment" />
-            <Pill reduce={reduce} delay={1.5} className="bottom-[4%] right-[6%]" value={`${events.toLocaleString("en-IN")} events`} label="sandbox telemetry ingested" />
+            <Pill reduce={reduce} delay={1.5} className="bottom-[4%] right-[6%]" value="Telemetry ingest" label="API-key authenticated, idempotent" />
           </motion.div>
         </section>
 
@@ -294,7 +309,7 @@ export default function Landing() {
         {/* FEATURE TABS */}
         <section id="features" className="mx-auto max-w-7xl px-5 pb-20 sm:px-8">
           <h2 className="text-3xl font-semibold tracking-tight text-ink sm:text-4xl">One plane for the whole rollout</h2>
-          <div className="mt-7 inline-flex rounded-2xl border border-line bg-white p-1.5" role="tablist" aria-label="Feature areas">
+          <div className="mt-7 inline-flex max-w-full overflow-x-auto rounded-2xl border border-line bg-white p-1.5" role="tablist" aria-label="Feature areas">
             {TABS.map((t) => (
               <button key={t.key} role="tab" aria-selected={tab === t.key} type="button" onClick={() => setTab(t.key)}
                 className={`relative rounded-xl px-5 py-2.5 text-sm font-semibold ${tab === t.key ? "text-white" : "text-muted hover:text-ink"}`}>
@@ -409,11 +424,11 @@ export default function Landing() {
               <div className="rounded-2xl border border-line bg-canvas p-5">
                 <div className="text-xs font-semibold text-muted">Sandbox login</div>
                 {[["Email", "demo@fieldpulse.dev"], ["Password", "fieldpulse-demo"]].map(([label, value]) => (
-                  <div key={label} className="mt-3 flex items-center justify-between gap-3 rounded-xl border border-line bg-white px-4 py-3">
+                  <div key={label} className="mt-3 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded-xl border border-line bg-white px-4 py-3">
                     <span className="text-xs font-semibold text-muted">{label}</span>
-                    <span className="mono text-sm text-ink">{value}</span>
+                    <span className="mono min-w-0 text-sm break-all text-ink">{value}</span>
                     <button type="button" onClick={() => copy(label!, value!)} className="text-xs font-semibold text-cobalt">
-                      {copied === label ? "Copied" : "Copy"}
+                      {copied === label ? "Copied" : copied === `failed:${label}` ? "Copy failed — select manually" : "Copy"}
                     </button>
                   </div>
                 ))}

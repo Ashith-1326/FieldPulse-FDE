@@ -4,7 +4,7 @@ import { AnimatePresence, motion } from "framer-motion";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { api, logout } from "@/lib/api";
+import { ApiError, api, errMsg, logout } from "@/lib/api";
 import { useAuth } from "@/lib/auth-store";
 import type { Deployment, Environment, Incident, Me } from "@/lib/types";
 import { Badge, cx } from "./ui";
@@ -27,10 +27,13 @@ function RouteProgress() {
   const first = useRef(true);
   useEffect(() => {
     const onClick = (e: MouseEvent) => {
+      if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
       const a = (e.target as HTMLElement).closest("a");
-      if (!a) return;
+      if (!a || a.target === "_blank") return;
       const href = a.getAttribute("href");
-      if (href?.startsWith("/") && href !== pathname) setActive(true);
+      if (!href?.startsWith("/") || href.startsWith("//")) return;
+      const dest = href.split("#")[0];
+      if (dest && dest !== pathname) setActive(true);
     };
     document.addEventListener("click", onClick);
     return () => document.removeEventListener("click", onClick);
@@ -40,6 +43,11 @@ function RouteProgress() {
     const t = setTimeout(() => setActive(false), 250);
     return () => clearTimeout(t);
   }, [pathname]);
+  useEffect(() => { // failsafe: never leave the bar stuck if navigation is cancelled
+    if (!active) return;
+    const t = setTimeout(() => setActive(false), 4000);
+    return () => clearTimeout(t);
+  }, [active]);
   return <AnimatePresence>{active && (
     <motion.div className="fixed inset-x-0 top-0 z-[80] h-0.5 origin-left bg-cobalt"
       initial={{ scaleX: 0, opacity: 1 }} animate={{ scaleX: 0.85 }} exit={{ scaleX: 1, opacity: 0 }}
@@ -83,6 +91,12 @@ function CommandPalette({ open, onClose }: { open: boolean; onClose: () => void 
           else if (e.key === "Escape") onClose();
         }} />
       <ul className="max-h-[50vh] overflow-y-auto p-2" role="listbox">
+        {(envs.isError || deps.isError || incs.isError) && (
+          <li className="px-3 py-2 text-xs text-rose" role="alert">
+            Some results could not load ({errMsg(envs.error ?? deps.error ?? incs.error)}). Pages below still work.
+          </li>)}
+        {(envs.isPending || deps.isPending || incs.isPending) && (
+          <li className="px-3 py-2 text-xs text-muted">Loading environments, deployments and incidents…</li>)}
         {items.length === 0 && <li className="px-3 py-6 text-center text-sm text-muted">No matches for “{q}”.</li>}
         {items.map((item, i) => (
           <li key={item.id}>
@@ -108,12 +122,26 @@ export default function AppShell({ children }: { children: ReactNode }) {
   const { user, org, role, set, clear } = useAuth();
   const [palette, setPalette] = useState(false);
   const [checked, setChecked] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [signOutError, setSignOutError] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
-    api<Me>("/auth/me").then((me) => { set(me.user, me.org, me.role); setChecked(true); })
-      .catch(() => { clear(); router.replace("/login"); });
+    let live = true;
+    api<Me>("/auth/me").then((me) => { if (live) { set(me.user, me.org, me.role); setChecked(true); } })
+      .catch((e: unknown) => {
+        if (!live) return;
+        if (e instanceof ApiError && (e.status === 401 || e.status === 403)) { clear(); router.replace("/login"); }
+        else setAuthError(errMsg(e)); // API unreachable: do not pretend the session ended
+      });
+    return () => { live = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [attempt]);
+  const signOut = async () => {
+    const ok = await logout();
+    if (!ok) { setSignOutError("Sign-out could not reach the API, so your session may still be active. Check the connection and retry."); return; }
+    clear(); router.replace("/login");
+  };
   useEffect(() => {
     const fn = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") { e.preventDefault(); setPalette((p) => !p); }
@@ -122,6 +150,13 @@ export default function AppShell({ children }: { children: ReactNode }) {
     return () => window.removeEventListener("keydown", fn);
   }, []);
 
+  if (authError) return <main className="mesh grid min-h-screen place-items-center px-4">
+    <section role="alert" className="w-full max-w-md rounded-2xl border border-line bg-white p-6 text-center">
+      <h1 className="text-base font-semibold text-ink">Could not verify your session</h1>
+      <p className="mt-2 text-sm text-muted">{authError}</p>
+      <button className="mt-4 rounded-lg bg-cobalt px-4 py-2 text-sm font-medium text-white hover:bg-[#1e40af]"
+        onClick={() => { setAuthError(null); setAttempt((a) => a + 1); }}>Retry</button>
+    </section></main>;
   if (!checked) return <main className="mesh grid min-h-screen place-items-center text-sm text-muted">Loading your workspace…</main>;
   const title = TITLES[pathname] ?? "FieldPulse";
   return <div className="relative min-h-screen bg-canvas lg:grid lg:grid-cols-[228px_1fr]">
@@ -141,7 +176,7 @@ export default function AppShell({ children }: { children: ReactNode }) {
         {NAV.map((n) => {
           const active = n.href === "/app" ? pathname === "/app" : pathname.startsWith(n.href);
           return <Link key={n.href} href={n.href} aria-current={active ? "page" : undefined}
-            className={cx("relative flex shrink-0 items-center gap-2.5 rounded-lg px-3 py-2 text-[13px] font-medium transition",
+            className={cx("relative flex shrink-0 items-center gap-2.5 rounded-lg px-3 py-2 text-[13px] font-medium transition-colors",
               active ? "text-cobalt" : "text-muted hover:bg-canvas hover:text-ink")}>
             {active && <motion.span layoutId="nav-pill" className="absolute inset-0 rounded-lg bg-cobalt/10"
               transition={reduce ? { duration: 0 } : spring} />}
@@ -154,24 +189,26 @@ export default function AppShell({ children }: { children: ReactNode }) {
       <div className="mt-auto hidden border-t border-line px-4 py-3 lg:block">
         <p className="truncate text-xs font-medium text-ink">{user?.email}</p>
         <p className="mt-0.5 text-[11px] text-muted">Role: {role?.replace("_", " ") ?? "—"}{role === "viewer" ? " · read only" : ""}</p>
-        <button className="mt-2 text-xs font-medium text-cobalt hover:underline"
-          onClick={async () => { await logout(); clear(); router.replace("/login"); }}>Sign out</button>
+        <button className="mt-2 text-xs font-medium text-cobalt hover:underline" onClick={signOut}>Sign out</button>
       </div>
     </aside>
     <div className="relative z-10 min-w-0">
       <header className="sticky top-0 z-30 flex items-center justify-between gap-3 border-b border-line bg-white/85 px-4 py-3 backdrop-blur sm:px-6">
-        <h1 className="text-base font-semibold text-ink">{title}</h1>
+        <h1 className="min-w-0 truncate text-base font-semibold text-ink">{title}</h1>
         <div className="flex items-center gap-3">
           <MotionToggle />
           {org?.sandbox && <span className="hidden sm:inline-flex"><Badge value="sandbox" label="Sandbox Tenant" /></span>}
           <motion.button onClick={() => setPalette(true)} whileTap={reduce ? undefined : { scale: 0.98 }}
             className="flex items-center gap-2 rounded-lg border border-line bg-white px-3 py-1.5 text-[13px] text-muted hover:bg-canvas">
-            Search or jump… <kbd className="mono rounded border border-line bg-canvas px-1 text-[10px]">⌘K</kbd>
+            <span className="hidden sm:inline">Search or jump…</span><span className="sm:hidden">Search</span>
+            <kbd className="mono hidden rounded border border-line bg-canvas px-1 text-[10px] sm:inline">⌘K</kbd>
           </motion.button>
-          <button className="rounded-lg border border-line px-3 py-1.5 text-[13px] text-muted lg:hidden"
-            onClick={async () => { await logout(); clear(); router.replace("/login"); }}>Sign out</button>
+          <button className="shrink-0 rounded-lg border border-line px-3 py-1.5 text-[13px] text-muted lg:hidden"
+            onClick={signOut}>Sign out</button>
         </div>
       </header>
+      {signOutError && <p role="alert" className="mx-auto mt-4 w-full max-w-6xl px-4 sm:px-6">
+        <span className="block rounded-xl border border-rose/25 bg-rose/5 px-4 py-3 text-sm text-rose">{signOutError}</span></p>}
       <main className="mx-auto w-full max-w-6xl px-4 py-6 sm:px-6">{children}</main>
     </div>
     <CommandPalette open={palette} onClose={() => setPalette(false)} />

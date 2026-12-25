@@ -39,9 +39,14 @@ def decrypt_secret(stored: str) -> str:
         return ""
     if not stored.startswith("v1:"):
         return stored  # legacy plaintext row; re-encrypted on next write
-    _, nonce_b64, ct_b64 = stored.split(":", 2)
-    return AESGCM(_key()).decrypt(base64.b64decode(nonce_b64), base64.b64decode(ct_b64),
-                                   b"fieldpulse:v1").decode()
+    try:
+        _, nonce_b64, ct_b64 = stored.split(":", 2)
+        return AESGCM(_key()).decrypt(base64.b64decode(nonce_b64), base64.b64decode(ct_b64),
+                                       b"fieldpulse:v1").decode()
+    except Exception:
+        # Corrupt/rotated-key ciphertext must fail auth, not 500.
+        log.warning("decrypt_secret failed (corrupt value or wrong key)")
+        return ""
 
 def is_encrypted(stored: str) -> bool:
     return stored.startswith("v1:")

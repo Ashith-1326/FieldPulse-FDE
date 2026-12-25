@@ -6,15 +6,15 @@ Next.js 15 console for FieldPulse FDE: client environment health, runbook deploy
 
 ```bash
 npm install
-NEXT_PUBLIC_API_URL=http://localhost:8000 npm run dev
+API_INTERNAL_URL=http://localhost:8000 npm run dev
 ```
 
-The API base defaults to `http://localhost:8000`; all calls go to `${NEXT_PUBLIC_API_URL}/api/v1` per `packages/contracts/CONTRACTS.md`. Demo workspace (Sandbox Tenant): `demo@fieldpulse.dev` / `fieldpulse-demo`.
+Browser calls are same-origin (`/api/v1/...`, HttpOnly cookie session); `next.config.mjs` rewrites `/api/*` to `API_INTERNAL_URL` (default `http://localhost:8000`; `NEXT_PUBLIC_API_URL` is only the legacy fallback for that target and no browser code reads it). The rewrite target is baked in at build time. Demo workspace (Sandbox Tenant): `demo@fieldpulse.dev` / `fieldpulse-demo`.
 
 ## Docker
 
 ```bash
-docker build --build-arg NEXT_PUBLIC_API_URL=https://api.example.com -t fieldpulse-web .
+docker build --build-arg API_INTERNAL_URL=https://api.example.com --build-arg NEXT_PUBLIC_API_URL=https://api.example.com -t fieldpulse-web .
 docker run -p 3000:3000 -e PORT=3000 fieldpulse-web
 ```
 

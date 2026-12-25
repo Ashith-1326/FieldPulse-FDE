@@ -47,9 +47,16 @@ class Settings:
     version: str = "1.0.0"
     @property
     def cors_origins(self) -> list[str]:
-        origins = ["http://localhost:3000", "http://127.0.0.1:3000", self.app_url.rstrip("/")]
-        origins += [o.rstrip("/") for o in self.cors_origins_extra if o]
-        return list(dict.fromkeys(origins))
+        # Localhost origins are dev-only; "*" is never honoured with credentials.
+        origins = [] if self.environment == "production" else \
+            ["http://localhost:3000", "http://127.0.0.1:3000"]
+        origins.append(self.app_url.rstrip("/"))
+        origins += [o.rstrip("/") for o in self.cors_origins_extra if o and o.strip() != "*"]
+        origins = list(dict.fromkeys(o for o in origins if o and o != "*"))
+        if self.environment == "production":
+            origins = [o for o in origins
+                       if "://localhost" not in o and "://127.0.0.1" not in o]
+        return origins
     @property
     def db_connect_args(self) -> dict:
         if self.database_url.startswith("sqlite"):
@@ -73,7 +80,11 @@ class Settings:
 
 def _load() -> Settings:
     env = os.environ
+    environment = env.get("ENVIRONMENT", "production" if env.get("RENDER") else "development")
     jwt_secret = env.get("JWT_SECRET", "")
+    if environment == "production" and (len(jwt_secret) < 32
+            or jwt_secret == "dev-insecure-secret-change-me"):
+        raise RuntimeError("JWT_SECRET must be set to >=32 chars in production")
     if not jwt_secret:
         log.warning("JWT_SECRET unset — using insecure dev secret. Set JWT_SECRET in production.")
         jwt_secret = "dev-insecure-secret-change-me"
@@ -81,8 +92,8 @@ def _load() -> Settings:
         database_url=normalize_database_url(env.get("DATABASE_URL", "sqlite+aiosqlite:///./fieldpulse.db")),
         redis_url=env.get("REDIS_URL", "memory://") or "memory://",
         jwt_secret=jwt_secret,
-        jwt_access_minutes=int(env.get("JWT_ACCESS_MINUTES", "15")),
-        jwt_refresh_days=int(env.get("JWT_REFRESH_DAYS", "30")),
+        jwt_access_minutes=min(1440, max(1, int(env.get("JWT_ACCESS_MINUTES", "15") or "15"))),
+        jwt_refresh_days=min(90, max(1, int(env.get("JWT_REFRESH_DAYS", "30") or "30"))),
         cors_origins_extra=tuple(o.strip() for o in env.get("CORS_ORIGINS", "").split(",") if o.strip()),
         razorpay_key_id=env.get("RAZORPAY_KEY_ID", ""),
         razorpay_key_secret=env.get("RAZORPAY_KEY_SECRET", ""),
@@ -94,12 +105,12 @@ def _load() -> Settings:
         bundle_signing_private_key=env.get("BUNDLE_SIGNING_PRIVATE_KEY", ""),
         ingest_signing_secret=env.get("INGEST_SIGNING_SECRET", ""),
         app_url=env.get("APP_URL", env.get("RENDER_EXTERNAL_URL", "http://localhost:3000")),
-        port=int(env.get("PORT", "8000")),
+        port=int(env.get("PORT", "8000") or "8000"),
         connector_encryption_key=env.get("CONNECTOR_ENCRYPTION_KEY", ""),
         cookie_secure=(env["COOKIE_SECURE"].lower() in ("1", "true", "yes")) if "COOKIE_SECURE" in env else None,
         hibp_check=env.get("HIBP_CHECK", "").lower() in ("1", "true", "yes"),
         trust_proxy=env.get("TRUST_PROXY", "").lower() in ("1", "true", "yes"),
-        environment=env.get("ENVIRONMENT", "production" if env.get("RENDER") else "development"),
+        environment=environment,
     )
 
 @lru_cache(maxsize=1)

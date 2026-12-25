@@ -1,7 +1,7 @@
 from __future__ import annotations
 import uuid
 from datetime import datetime, timezone
-from sqlalchemy import BigInteger, Boolean, DateTime, Float, ForeignKey, Integer, JSON, String, Text, UniqueConstraint, event, select as sa_select
+from sqlalchemy import BigInteger, Boolean, DateTime, Float, ForeignKey, Integer, JSON, String, Text, UniqueConstraint, event, func, select as sa_select
 from sqlalchemy.orm import Session as SyncSession
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -129,6 +129,7 @@ class Incident(Base):
 
 class ApiKey(Base):
     __tablename__ = "api_keys"
+    __table_args__ = (UniqueConstraint("prefix", name="uq_api_keys_prefix"),)
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)
     org_id: Mapped[str] = mapped_column(ForeignKey("orgs.id"), index=True)
     name: Mapped[str] = mapped_column(String(200))
@@ -142,6 +143,7 @@ class ApiKey(Base):
 
 class AuditLog(Base):
     __tablename__ = "audit_logs"
+    __table_args__ = (UniqueConstraint("org_id", "chain_seq", name="uq_audit_org_seq"),)
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)
     org_id: Mapped[str] = mapped_column(ForeignKey("orgs.id"), index=True)
     actor_email: Mapped[str] = mapped_column(String(320), default="")
@@ -273,6 +275,10 @@ def _chain_audit_logs(session, flush_context, instances):
     if not pending:
         return
     conn = session.connection()
+    if conn.dialect.name == "postgresql":
+        # Serialize chain appends per org so concurrent txs cannot fork seq.
+        for org_id in {o.org_id for o in pending}:
+            conn.execute(sa_select(func.pg_advisory_xact_lock(func.hashtext(org_id))))
     state: dict[str, tuple[int, str]] = {}
     for row in pending:
         if row.org_id not in state:

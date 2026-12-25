@@ -6,6 +6,7 @@ from __future__ import annotations
 import hashlib, re, secrets
 from datetime import timedelta, timezone
 from fastapi import APIRouter, Depends, Request, Response
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 from pydantic import Field
 from sqlalchemy import select, update
@@ -19,7 +20,7 @@ from app.helpers import ApiError, StrictModel, audit, org_out, user_out
 from app.models import LoginAttempt, Membership, Org, Subscription, User, UserSession, uid, utcnow
 from app.security import (create_access_token, create_mfa_token, decode_token, hash_password,
                           hibp_breached, password_needs_rehash, password_policy_error,
-                          sha256_hex, verify_password)
+                          sha256_hex, verify_dummy, verify_password)
 from app.totp import (hash_recovery_code, new_recovery_codes, new_totp_secret,
                       provisioning_uri, verify_totp)
 
@@ -30,13 +31,18 @@ class RegisterIn(StrictModel):
     org_name: str = Field(min_length=1, max_length=200)
 class LoginIn(StrictModel):
     email: str = Field(max_length=320); password: str = Field(max_length=256)
-    org_slug: str | None = None; totp_code: str | None = None
+    org_slug: str | None = Field(default=None, max_length=200)
+    totp_code: str | None = Field(default=None, max_length=32)
 class MfaChallengeIn(StrictModel):
-    mfa_token: str; code: str = Field(min_length=6, max_length=32)
+    mfa_token: str = Field(max_length=4096); code: str = Field(min_length=6, max_length=32)
 class TotpVerifyIn(StrictModel):
     code: str = Field(min_length=6, max_length=6)
 class TotpDisableIn(StrictModel):
-    password: str; code: str
+    password: str = Field(max_length=256); code: str = Field(max_length=32)
+
+EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+def valid_email(email: str) -> bool:
+    return bool(EMAIL_RE.match(email)) and len(email) <= 320
 
 def slugify(name: str) -> str:
     return (re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-") or "org")[:80]
@@ -105,8 +111,22 @@ async def _auth_response(session: AsyncSession, user: User, org: Org, role: str)
 @router.post("/auth/register", status_code=201)
 async def register(body: RegisterIn, request: Request, session: AsyncSession = Depends(get_session)):
     email = body.email.strip().lower()
-    if "@" not in email or "." not in email.split("@")[-1]:
+    if not valid_email(email):
         raise ApiError(422, "Invalid email", "validation_error")
+    # Per-IP registration throttle (org-spam / Argon2 cost abuse).
+    reg_key = sha256_hex(f"{_client_ip(request)}|register")
+    reg_row = await session.get(LoginAttempt, reg_key)
+    if reg_row and reg_row.locked_until:
+        locked = reg_row.locked_until.replace(tzinfo=timezone.utc) \
+            if reg_row.locked_until.tzinfo is None else reg_row.locked_until
+        if locked > utcnow():
+            raise ApiError(429, "Too many registrations; try again later", "rate_limited")
+    if reg_row is None:
+        reg_row = LoginAttempt(key_hash=reg_key, failures=0); session.add(reg_row)
+    reg_row.failures += 1
+    if reg_row.failures >= 100:
+        reg_row.locked_until = utcnow() + timedelta(minutes=15); reg_row.failures = 0
+    await session.commit()
     err = password_policy_error(body.password, email)
     if err:
         raise ApiError(422, err, "weak_password")
@@ -118,8 +138,9 @@ async def register(body: RegisterIn, request: Request, session: AsyncSession = D
     slug = slugify(body.org_name)
     if (await session.execute(select(Org).where(Org.slug == slug))).scalars().first():
         slug = f"{slug}-{secrets.token_hex(3)}"
-    org = Org(name=body.org_name.strip(), slug=slug, plan="starter", sandbox=False)
-    user = User(email=email, password_hash=hash_password(body.password))
+    from app.sanitize import sanitize_untrusted
+    org = Org(name=sanitize_untrusted(body.org_name, 200), slug=slug, plan="starter", sandbox=False)
+    user = User(email=email, password_hash=await run_in_threadpool(hash_password, body.password))
     session.add_all([org, user]); await session.flush()
     session.add(Membership(org_id=org.id, user_id=user.id, role="owner"))
     session.add(Subscription(org_id=org.id, plan="starter", status="active"))
@@ -141,7 +162,11 @@ async def login(body: LoginIn, request: Request, session: AsyncSession = Depends
     email = body.email.strip().lower()
     key = await _check_backoff(session, request, email)
     user = (await session.execute(select(User).where(User.email == email))).scalars().first()
-    if user is None or not verify_password(body.password, user.password_hash):
+    if user is None:
+        await run_in_threadpool(verify_dummy, body.password)  # timing parity
+        await _record_failure(session, key)
+        raise ApiError(401, "Invalid email or password", "invalid_credentials")
+    if not await run_in_threadpool(verify_password, body.password, user.password_hash):
         await _record_failure(session, key)
         raise ApiError(401, "Invalid email or password", "invalid_credentials")
     membership, org = await _membership_org(session, user, body.org_slug)
@@ -152,14 +177,15 @@ async def login(body: LoginIn, request: Request, session: AsyncSession = Depends
         await _record_failure(session, key)
         raise ApiError(401, "Invalid MFA code", "invalid_mfa")
     if password_needs_rehash(user.password_hash):
-        user.password_hash = hash_password(body.password)
+        user.password_hash = await run_in_threadpool(hash_password, body.password)
     await _clear_failures(session, key)
     audit(session, org.id, email, "auth.login", "user", user.id, "")
     await session.flush()
     return await _auth_response(session, user, org, membership.role)
 
 @router.post("/auth/mfa/challenge")
-async def mfa_challenge(body: MfaChallengeIn, session: AsyncSession = Depends(get_session)):
+async def mfa_challenge(body: MfaChallengeIn, request: Request,
+                        session: AsyncSession = Depends(get_session)):
     try:
         claims = decode_token(body.mfa_token, "mfa")
     except pyjwt.PyJWTError:
@@ -168,6 +194,7 @@ async def mfa_challenge(body: MfaChallengeIn, session: AsyncSession = Depends(ge
     org = await session.get(Org, claims.get("org_id", ""))
     if user is None or org is None or not user.totp_enabled:
         raise ApiError(401, "Invalid or expired MFA challenge", "invalid_token")
+    key = await _check_backoff(session, request, user.email)
     code_ok = verify_totp(decrypt_secret(user.totp_secret_enc or ""), body.code)
     if not code_ok:  # recovery code, single use
         hashed = hash_recovery_code(body.code)
@@ -175,7 +202,9 @@ async def mfa_challenge(body: MfaChallengeIn, session: AsyncSession = Depends(ge
         if hashed in codes:
             codes.remove(hashed); user.recovery_code_hashes = codes; code_ok = True
     if not code_ok:
+        await _record_failure(session, key)
         raise ApiError(401, "Invalid MFA code", "invalid_mfa")
+    await _clear_failures(session, key)
     membership, org = await _membership_org(session, user, org.slug)
     audit(session, org.id, user.email, "auth.mfa_login", "user", user.id, "")
     await session.flush()
@@ -210,8 +239,15 @@ async def refresh(request: Request, session: AsyncSession = Depends(get_session)
         Membership.org_id == org.id, Membership.user_id == user.id))).scalars().first()
     if membership is None:
         raise ApiError(403, "Not a member of this organization", "forbidden")
+    # Atomic claim: exactly one concurrent refresh wins the rotation.
+    claimed = await session.execute(update(UserSession).where(
+        UserSession.id == sess.id, UserSession.revoked_at.is_(None))
+        .values(revoked_at=utcnow(), last_used_at=utcnow()))
+    if claimed.rowcount != 1:
+        await session.rollback()
+        raise ApiError(401, "Refresh token reuse detected; session family revoked", "session_revoked")
     access, refresh_plain, new_sess = await _issue_session(session, user, org, membership.role, sess.family_id)
-    sess.revoked_at = utcnow(); sess.replaced_by = new_sess.id; sess.last_used_at = utcnow()
+    sess.replaced_by = new_sess.id
     await session.commit()
     resp = JSONResponse({"access_token": access, "token_type": "bearer",
                          "expires_in": settings.jwt_access_minutes * 60})
@@ -249,6 +285,9 @@ async def me(p: Principal = Depends(get_principal)):
 async def totp_enroll(session: AsyncSession = Depends(get_session), p: Principal = Depends(get_principal)):
     if p.user is None:
         raise ApiError(403, "API keys cannot enroll MFA", "forbidden")
+    if p.user.totp_enabled:
+        # Re-enrolling must not silently disable MFA on a hijacked session.
+        raise ApiError(409, "MFA already enabled; disable it first", "mfa_already_enabled")
     secret = new_totp_secret()
     p.user.totp_secret_enc = encrypt_secret(secret)
     p.user.totp_enabled = False
@@ -277,7 +316,7 @@ async def totp_disable(body: TotpDisableIn, session: AsyncSession = Depends(get_
                        p: Principal = Depends(get_principal)):
     if p.user is None:
         raise ApiError(403, "API keys cannot disable MFA", "forbidden")
-    if not verify_password(body.password, p.user.password_hash) or not verify_totp(
+    if not await run_in_threadpool(verify_password, body.password, p.user.password_hash) or not verify_totp(
             decrypt_secret(p.user.totp_secret_enc or ""), body.code):
         raise ApiError(401, "Invalid password or MFA code", "invalid_credentials")
     p.user.totp_enabled = False; p.user.totp_secret_enc = None; p.user.recovery_code_hashes = []

@@ -1,17 +1,17 @@
 "use client";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { api, errMsg, patch, post } from "@/lib/api";
 import { canWrite, useAuth } from "@/lib/auth-store";
 import { countdown, fmtDate } from "@/lib/format";
-import type { Environment, Incident, Member } from "@/lib/types";
+import type { Environment, Incident, Member, Role } from "@/lib/types";
 import { AnimatePresence, motion } from "framer-motion";
 import { Badge, Btn, Card, Empty, ErrorBox, Field, Skeleton, cx, inputCls, tableCls, tdCls, thCls } from "@/components/ui";
 import { Segmented, SlaRing, useMotion, useSpotlight } from "@/components/motion";
 import type { Incident as IncidentT } from "@/lib/types";
 
 function IncidentRow({ i, now, role, members, exiting, onUpdate, onResolve }: {
-  i: IncidentT; now: number; role: string | null; members: { user_id: string; email: string }[] | undefined;
+  i: IncidentT; now: number; role: Role | null; members: { user_id: string; email: string }[] | undefined;
   exiting: boolean;
   onUpdate: (id: string, body: Record<string, unknown>) => void;
   onResolve: (id: string) => void;
@@ -34,16 +34,16 @@ function IncidentRow({ i, now, role, members, exiting, onUpdate, onResolve }: {
         : <span className="flex items-center gap-2"><SlaRing createdAt={i.created_at} deadlineAt={i.sla_deadline_at} now={now} />
             <span className={cx("mono text-xs", cd.overdue ? "font-semibold text-rose" : "text-muted")}>{cd.label}
               <span className="block">{fmtDate(i.sla_deadline_at)}</span></span></span>}</td>
-      <td className={tdCls}>{canWrite(role as never)
+      <td className={tdCls}>{canWrite(role)
         ? <select aria-label={`Assign ${i.title}`} className="rounded-lg border border-line bg-white px-2 py-1.5 text-xs"
             value={i.assignee_id ?? ""} onChange={(e) => onUpdate(i.id, { assignee_id: e.target.value || null })}>
             <option value="">Unassigned</option>
             {(members ?? []).map((m) => <option key={m.user_id} value={m.user_id}>{m.email}</option>)}
           </select>
         : <span className="text-xs text-muted">{i.assignee_email ?? "Unassigned"}</span>}</td>
-      <td className={tdCls}>{canWrite(role as never) && !closed && <div className="flex gap-1.5">
+      <td className={tdCls}>{canWrite(role) && !closed && <div className="flex gap-1.5">
         {i.status === "open" && <Btn variant="soft" onClick={() => onUpdate(i.id, { status: "acknowledged" })}>Acknowledge</Btn>}
-        <Btn variant="ghost" onClick={() => onResolve(i.id)}>Resolve</Btn>
+        <Btn variant="ghost" disabled={exiting} onClick={() => onResolve(i.id)}>Resolve</Btn>
       </div>}</td>
     </motion.tr>
   );
@@ -56,11 +56,17 @@ export default function IncidentsPage() {
   const [showForm, setShowForm] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [now, setNow] = useState(() => Date.now());
+  const [now, setNow] = useState(0); // set on mount: SSR/hydration agree
   const [exiting, setExiting] = useState<string | null>(null);
+  const resolveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => { if (resolveTimer.current) clearTimeout(resolveTimer.current); }, []);
   const { reduced } = useMotion();
   const [form, setForm] = useState({ environment_id: "", severity: "sev3", title: "", detail: "" });
-  useEffect(() => { const t = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(t); }, []);
+  useEffect(() => {
+    setNow(Date.now());
+    const t = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, []);
   const params = new URLSearchParams();
   if (severity) params.set("severity", severity);
   if (status) params.set("status", status);
@@ -101,6 +107,9 @@ export default function IncidentsPage() {
         <Btn onClick={() => setShowForm((s) => !s)}>{showForm ? "Close form" : "Report incident"}</Btn>
       </div>}
     </div>
+    {(members.isError || envs.isError) && <p role="alert" className="rounded-xl border border-rose/25 bg-rose/5 px-4 py-3 text-sm text-rose">
+      Could not load {members.isError ? "members for assignment" : "environments"}: {errMsg(members.error ?? envs.error)}{" "}
+      <button type="button" className="font-medium underline" onClick={() => { members.refetch(); envs.refetch(); }}>Retry</button></p>}
     {notice && <p className="rounded-xl border border-emerald/25 bg-emerald/5 px-4 py-3 text-sm text-ink">{notice}</p>}
     {error && <p role="alert" className="rounded-xl border border-rose/25 bg-rose/5 px-4 py-3 text-sm text-rose">{error}</p>}
     {showForm && <Card><form className="grid gap-3 p-5 sm:grid-cols-2" onSubmit={(e: FormEvent) => { e.preventDefault(); create.mutate(); }}>
@@ -134,9 +143,10 @@ export default function IncidentsPage() {
                   exiting={exiting === i.id}
                   onUpdate={(id, body) => update.mutate({ id, body })}
                   onResolve={(id) => {
+                    if (exiting) return;
                     if (reduced) { update.mutate({ id, body: { status: "resolved" } }); return; }
                     setExiting(id);
-                    setTimeout(() => { update.mutate({ id, body: { status: "resolved" } }); setExiting(null); }, 240);
+                    resolveTimer.current = setTimeout(() => { update.mutate({ id, body: { status: "resolved" } }); setExiting(null); }, 240);
                   }} />
               ))}
             </AnimatePresence></tbody></table></div>}

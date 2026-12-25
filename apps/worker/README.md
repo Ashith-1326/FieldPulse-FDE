@@ -9,3 +9,9 @@ Not part of the Render blueprint; run it anywhere:
 
 `SWEEP_INTERVAL_SECONDS` defaults to 300. Requires `httpx` (HTTP mode) or the
 API requirements (DB mode).
+
+In docker-compose: `docker compose --profile worker up worker` (direct-DB
+mode by default; set `API_URL` + `API_KEY` in `.env` for HTTP mode,
+`SWEEP_INTERVAL_SECONDS` to tune). Note HTTP mode against a sleeping free
+Render API can time out on the ~50s cold wake (30s client timeout); the
+sweep retries next interval.

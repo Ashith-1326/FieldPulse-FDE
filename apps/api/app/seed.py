@@ -2,7 +2,7 @@
 runbooks, deployments (promoted/rolled_back/draft/verifying), incidents, invoices, audit.
 Sample data is disclosed via org.sandbox=true. Re-running refreshes heartbeats only."""
 from __future__ import annotations
-import asyncio, logging, random
+import asyncio, logging, os, random
 from datetime import timedelta
 from sqlalchemy import func, select
 from app.db import SessionLocal
@@ -14,7 +14,9 @@ from app.crypto import encrypt_secret
 from app.security import hash_password
 
 log = logging.getLogger("fieldpulse.seed")
-DEMO_EMAIL, DEMO_PASSWORD = "demo@fieldpulse.dev", "fieldpulse-demo"
+DEMO_EMAIL = "demo@fieldpulse.dev"
+# Known demo credential by design (sandbox org only); override in real deploys.
+DEMO_PASSWORD = os.environ.get("DEMO_PASSWORD") or "fieldpulse-demo"
 
 async def _ensure_user(session, email: str) -> User:
     user = (await session.execute(select(User).where(User.email == email))).scalars().first()

@@ -3,7 +3,7 @@
 Runs the real FastAPI app in-process via httpx ASGITransport against a
 throwaway SQLite database and in-memory Redis. Environment is set BEFORE
 the app is imported so settings pick up test values. No Stripe keys are
-set: billing must degrade to 503 and the Stripe webhook runs unsigned.
+set: billing must degrade to 503 and unsigned webhooks must fail closed.
 """
 from __future__ import annotations
 

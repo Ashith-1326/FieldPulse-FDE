@@ -2,6 +2,11 @@
 .env
 .env.*
 !.env.example
+.envrc
+*.pem
+*.key
+*.p12
+*.pfx
 
 # Python
 __pycache__/
@@ -13,7 +18,10 @@ venv/
 dist/
 build/
 *.db
+*.sqlite
 *.sqlite3
+dump.rdb
+*.dump
 
 # Node / Next.js
 node_modules/

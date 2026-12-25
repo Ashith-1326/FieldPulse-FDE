@@ -10,7 +10,7 @@ before the fetch and
 on every redirect hop via validate_redirect_chain().
 """
 from __future__ import annotations
-import ipaddress, socket
+import ipaddress, re, socket
 from urllib.parse import urlparse
 from app.config import settings
 from app.helpers import ApiError
@@ -29,8 +29,21 @@ def validate_url(url: str, *, resolve: bool = True) -> str:
     url = (url or "").strip()
     if not url:
         return url
+    if len(url) > 500:
+        raise ApiError(422, "Connector URL too long", "ssrf_blocked")
     parsed = urlparse(url)
-    host = (parsed.hostname or "").lower()
+    host = (parsed.hostname or "").lower().rstrip(".")
+    try:
+        _port = parsed.port
+    except ValueError:
+        raise ApiError(422, "Connector URL port is invalid", "ssrf_blocked")
+    # Decimal/octal/hex IP encodings (2130706433, 0177.0.0.1, 0x7f000001)
+    # resolve to loopback in libc but are not ipaddress literals.
+    if re.fullmatch(r"(0[xX][0-9a-fA-F]+|\d+)(\.(0[xX][0-9a-fA-F]+|\d+)){0,3}", host) and \
+            not re.fullmatch(r"\d+\.\d+\.\d+\.\d+", host):
+        raise ApiError(422, "Connector URL IP encoding is not allowed", "ssrf_blocked")
+    if re.fullmatch(r"0\d+(\.\d+){3}", host):  # leading-zero octal dotted form
+        raise ApiError(422, "Connector URL IP encoding is not allowed", "ssrf_blocked")
     dev_local = (settings.environment != "production" and parsed.scheme == "http"
                  and host in ("localhost", "127.0.0.1", "::1"))
     if parsed.scheme not in ("https", "http") or (parsed.scheme == "http" and not dev_local):

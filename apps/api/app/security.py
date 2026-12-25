@@ -23,6 +23,14 @@ COMMON_PASSWORDS = {
 def hash_password(password: str) -> str:
     return _hasher.hash(password)
 
+_dummy_hash: str | None = None
+def verify_dummy(password: str) -> None:
+    """Burn one Argon2 verify so unknown-email logins match known-email timing."""
+    global _dummy_hash
+    if _dummy_hash is None:
+        _dummy_hash = _hasher.hash("dummy-password-for-timing")
+    verify_password(password, _dummy_hash)
+
 def verify_password(password: str, stored: str) -> bool:
     if stored.startswith("$argon2"):
         try:
@@ -67,6 +75,8 @@ async def hibp_breached(password: str) -> bool:
     try:
         async with httpx.AsyncClient(timeout=3) as client:
             resp = await client.get(f"https://api.pwnedpasswords.com/range/{digest[:5]}")
+        if resp.status_code != 200:
+            return False
         suffixes = {line.split(":")[0] for line in resp.text.splitlines()}
         return digest[5:] in suffixes
     except Exception:
@@ -83,7 +93,8 @@ def create_access_token(user_id: str, org_id: str, role: str, sid: str = "") -> 
 def create_mfa_token(user_id: str, org_id: str) -> str:
     return _token(user_id, org_id, "", "mfa", timedelta(minutes=5))
 def decode_token(token: str, kind: str) -> dict:
-    claims = jwt.decode(token, settings.jwt_secret, algorithms=["HS256"])
+    claims = jwt.decode(token, settings.jwt_secret, algorithms=["HS256"],
+                        options={"require": ["exp", "iat", "sub"]})
     if claims.get("type") != kind:
         raise jwt.InvalidTokenError(f"not a {kind} token")
     return claims
@@ -93,7 +104,7 @@ def sha256_hex(value: str) -> str:
 
 def new_api_key() -> tuple[str, str, str]:
     """(plaintext, prefix, sha256_hash). Plaintext: fp_<prefix>_<secret>, shown once."""
-    prefix = secrets.token_hex(4)
+    prefix = secrets.token_hex(6)  # 48-bit; lookup also tolerates legacy collisions
     plain = f"fp_{prefix}_{secrets.token_urlsafe(32)}"
     return plain, prefix, sha256_hex(plain)
 

@@ -1,7 +1,9 @@
 """Runbooks, deployments (approval checkpoints), incidents, bundles."""
 from __future__ import annotations
 import hashlib, json
-from fastapi import APIRouter, Depends, Header
+from fastapi import APIRouter, Depends, Header, Query
+from sqlalchemy import update as sa_update
+from app.sanitize import sanitize_untrusted
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select
@@ -18,23 +20,33 @@ from app.security import sign_bytes, verify_signature
 router = APIRouter(tags=["deployments"])
 
 class StepIn(StrictModel):
-    order: int; title: str; kind: str = "check"; command: str | None = None
+    order: int = Field(ge=0, le=10000)
+    title: str = Field(min_length=1, max_length=300)
+    kind: str = Field(default="check", max_length=32)
+    command: str | None = Field(default=None, max_length=2000)
 class RunbookIn(StrictModel):
-    name: str = Field(min_length=1); description: str = ""; steps: list[StepIn] = []
+    name: str = Field(min_length=1, max_length=200)
+    description: str = Field(default="", max_length=4000)
+    steps: list[StepIn] = Field(default=[], max_length=100)
 class DeploymentIn(StrictModel):
-    environment_id: str; runbook_id: str | None = None; to_version: str = Field(min_length=1)
+    environment_id: str = Field(max_length=64)
+    runbook_id: str | None = Field(default=None, max_length=64)
+    to_version: str = Field(min_length=1, max_length=100)
 class CheckpointIn(StrictModel):
-    confirm: bool = False; reason: str | None = None
+    confirm: bool = False; reason: str | None = Field(default=None, max_length=2000)
 class IncidentIn(StrictModel):
-    environment_id: str | None = None; severity: str = "sev3"
-    title: str = Field(min_length=1); detail: str = ""
+    environment_id: str | None = Field(default=None, max_length=64)
+    severity: str = Field(default="sev3", max_length=16)
+    title: str = Field(min_length=1, max_length=500)
+    detail: str = Field(default="", max_length=4000)
 class IncidentPatch(StrictModel):
-    status: str | None = None; assignee_id: str | None = None
+    status: str | None = Field(default=None, max_length=32)
+    assignee_id: str | None = Field(default=None, max_length=64)
 
 @router.get("/runbooks")
 async def list_runbooks(session: AsyncSession = Depends(get_session), p: Principal = Depends(get_principal)):
     rows = (await session.execute(select(Runbook).where(Runbook.org_id == p.org.id)
-        .order_by(Runbook.created_at))).scalars().all()
+        .order_by(Runbook.created_at).limit(500))).scalars().all()
     return [runbook_out(r) for r in rows]
 
 @router.post("/runbooks", status_code=201)
@@ -43,8 +55,11 @@ async def create_runbook(body: RunbookIn, session: AsyncSession = Depends(get_se
     for step in body.steps:
         if step.kind not in ("check", "deploy", "verify", "notify"):
             raise ApiError(422, "step kind must be check|deploy|verify|notify", "validation_error")
-    rb = Runbook(org_id=p.org.id, name=body.name, description=body.description,
-                 steps=[s.model_dump() for s in sorted(body.steps, key=lambda s: s.order)])
+    steps = [{"order": s.order, "title": sanitize_untrusted(s.title, 300), "kind": s.kind,
+              "command": sanitize_untrusted(s.command, 2000) if s.command else None}
+             for s in sorted(body.steps, key=lambda s: s.order)]
+    rb = Runbook(org_id=p.org.id, name=sanitize_untrusted(body.name, 200),
+                 description=sanitize_untrusted(body.description, 4000), steps=steps)
     session.add(rb); await session.flush()
     audit(session, p.org.id, p.actor, "runbook.created", "runbook", rb.id, rb.name)
     await session.commit()
@@ -78,13 +93,14 @@ async def _deployment_or_404(session, org_id, dep_id) -> Deployment:
 
 @router.get("/deployments")
 async def list_deployments(environment_id: str | None = None, state: str | None = None,
+                           limit: int = Query(default=100, ge=1, le=500),
                            session: AsyncSession = Depends(get_session), p: Principal = Depends(get_principal)):
     q = select(Deployment).where(Deployment.org_id == p.org.id)
     if environment_id:
         q = q.where(Deployment.environment_id == environment_id)
     if state:
         q = q.where(Deployment.state == state)
-    rows = (await session.execute(q.order_by(Deployment.created_at.desc()))).scalars().all()
+    rows = (await session.execute(q.order_by(Deployment.created_at.desc()).limit(limit))).scalars().all()
     return [await deployment_out(session, d) for d in rows]
 
 @router.post("/deployments", status_code=201)
@@ -101,12 +117,12 @@ async def create_deployment(body: DeploymentIn, session: AsyncSession = Depends(
         if rb is None:
             raise ApiError(404, "Runbook not found", "not_found")
     dep = Deployment(org_id=p.org.id, environment_id=env.id, runbook_id=rb.id if rb else None,
-                     from_version=env.current_version, to_version=body.to_version, state="DRAFT",
-                     created_by=p.actor, dry_run_diff=compute_diff(env, body.to_version, rb))
+                     from_version=env.current_version, to_version=sanitize_untrusted(body.to_version, 100), state="DRAFT",
+                     created_by=p.actor, dry_run_diff=compute_diff(env, sanitize_untrusted(body.to_version, 100), rb))
     session.add(dep); await session.flush()
     session.add(DeploymentTransition(deployment_id=dep.id, from_state="DRAFT", to_state="DRAFT",
                                      actor=p.actor, reason="created with dry-run diff"))
-    env.desired_version = body.to_version
+    env.desired_version = dep.to_version
     audit(session, p.org.id, p.actor, "deployment.created", "deployment", dep.id,
           f"{env.name}: {dep.from_version} -> {dep.to_version}")
     await session.commit()
@@ -136,33 +152,52 @@ TRANSITIONS = {"verify": ({"DRAFT"}, "VERIFYING"), "promote": ({"VERIFYING"}, "P
 async def _checkpoint(dep_id: str, action: str, body: CheckpointIn, session, p,
                       idempotency_key: str | None = None) -> dict:
     require_approve(p)
-    route = f"deployment:{dep_id}:{action}"
-    replay = await idempotent_replay(session, p.org.id, route, idempotency_key)
-    if replay is not None:
-        return replay
+    if idempotency_key and len(idempotency_key) > 200:
+        raise ApiError(422, "Idempotency-Key too long", "validation_error")
     if not body.confirm:
         raise ApiError(400, "Approval checkpoint: confirm=true required", "confirmation_required")
     if p.role != "owner" and not (body.reason or "").strip():
         raise ApiError(400, "Approval checkpoint: reason required for non-owner approvers", "reason_required")
+    route = f"deployment:{dep_id}:{action}"
+    replay = await idempotent_replay(session, p.org.id, route, idempotency_key)
+    if replay is not None:
+        return replay
     dep = await _deployment_or_404(session, p.org.id, dep_id)
     allowed, target = TRANSITIONS[action]
     if dep.state not in allowed:
         raise ApiError(409, f"Cannot {action} from {dep.state}", "invalid_transition")
     env = await session.get(Environment, dep.environment_id)
+    if env is None or env.org_id != p.org.id:
+        raise ApiError(404, "Environment not found", "not_found")
+    if action == "promote" and env.current_version not in (dep.from_version, dep.to_version):
+        raise ApiError(409, "Environment version drifted since deployment creation; "
+                            "create a fresh deployment", "version_drift")
     previous = dep.state
+    # Atomic state claim: concurrent checkpoints cannot both transition.
+    claimed = await session.execute(sa_update(Deployment).where(
+        Deployment.id == dep.id, Deployment.org_id == p.org.id,
+        Deployment.state == previous).values(state=target))
+    if claimed.rowcount != 1:
+        await session.rollback()
+        raise ApiError(409, f"Cannot {action} from {previous} (concurrent transition)",
+                       "invalid_transition")
     dep.state = target
     dep.approved_by = p.actor
-    dep.approval_reason = body.reason
+    dep.approval_reason = sanitize_untrusted(body.reason, 2000) if body.reason else None
     dep.updated_at = utcnow()
     if action == "promote":
-        dep.from_version = env.current_version
         env.current_version = dep.to_version
         env.desired_version = dep.to_version
-    elif action == "rollback":
+    elif action == "rollback" and previous == "PROMOTED":
         env.current_version = dep.from_version
         env.desired_version = dep.from_version
+    elif action == "rollback":
+        # Never promoted: current_version was never moved by this deployment;
+        # only unwind the desired pointer if it still points at to_version.
+        if env.desired_version == dep.to_version:
+            env.desired_version = env.current_version
     session.add(DeploymentTransition(deployment_id=dep.id, from_state=previous, to_state=target,
-                                     actor=p.actor, reason=body.reason or ""))
+                                     actor=p.actor, reason=sanitize_untrusted(body.reason, 2000) if body.reason else ""))
     audit(session, p.org.id, p.actor, f"deployment.{action}", "deployment", dep.id,
           f"{previous} -> {target}: {body.reason or ''}")
     out = await deployment_out(session, dep)
@@ -187,6 +222,7 @@ async def audit_deployment(dep_id: str, body: CheckpointIn, session: AsyncSessio
 @router.get("/incidents")
 async def list_incidents(status: str | None = None, severity: str | None = None,
                          environment_id: str | None = None,
+                         limit: int = Query(default=100, ge=1, le=500),
                          session: AsyncSession = Depends(get_session), p: Principal = Depends(get_principal)):
     q = select(Incident).where(Incident.org_id == p.org.id)
     if status:
@@ -195,7 +231,7 @@ async def list_incidents(status: str | None = None, severity: str | None = None,
         q = q.where(Incident.severity == severity)
     if environment_id:
         q = q.where(Incident.environment_id == environment_id)
-    rows = (await session.execute(q.order_by(Incident.created_at.desc()))).scalars().all()
+    rows = (await session.execute(q.order_by(Incident.created_at.desc()).limit(limit))).scalars().all()
     return [await incident_out(session, i) for i in rows]
 
 @router.post("/incidents", status_code=201)
@@ -234,9 +270,11 @@ async def patch_incident(incident_id: str, body: IncidentPatch,
             raise ApiError(422, "status must be open|acknowledged|resolved", "validation_error")
         inc.status = body.status
         if body.status == "acknowledged":
-            inc.acknowledged_at = utcnow()
-        if body.status == "resolved":
+            inc.acknowledged_at = utcnow(); inc.resolved_at = None
+        elif body.status == "resolved":
             inc.resolved_at = utcnow()
+        elif body.status == "open":
+            inc.acknowledged_at = None; inc.resolved_at = None
     if body.assignee_id is not None:
         from app.models import Membership
         member = (await session.execute(select(Membership).where(

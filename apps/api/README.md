@@ -16,21 +16,28 @@ Seed (idempotent): org **Sandbox Tenant** (`sandbox=true`, disclosed sample data
 PROMOTED / ROLLED_BACK / DRAFT / VERIFYING, incidents, 2 sandbox invoices, audit logs.
 
 ## Env vars
-`DATABASE_URL` (sqlite+aiosqlite local; `postgres://` normalized to asyncpg),
+See repo-root `.env.example` for the full annotated list. In short:
+`DATABASE_URL` (sqlite+aiosqlite local; `postgres://`/`postgresql://`
+normalized to asyncpg — `postgresql+psycopg://` does NOT work),
 `REDIS_URL` (`memory://` supported, readyz reports `memory`), `JWT_SECRET`,
-`CORS_ORIGINS` (comma list, localhost:3000 always allowed), `STRIPE_SECRET_KEY`,
-`STRIPE_WEBHOOK_SECRET`, `STRIPE_PRICE_STARTER|GROWTH|ENTERPRISE`,
-`BUNDLE_SIGNING_PRIVATE_KEY` (base64 raw 32-byte Ed25519 seed; ephemeral key +
-warning if unset — bundles store their public key so verify survives restarts),
-`INGEST_SIGNING_SECRET` (if set, ingest requires `X-Signature` hex HMAC-SHA256 of raw body),
-`APP_URL` (Stripe redirect base), `PORT`.
+`JWT_ACCESS_MINUTES`/`JWT_REFRESH_DAYS`, `CORS_ORIGINS` (extra origins;
+localhost:3000 + `APP_URL` always allowed), `APP_URL`, `ENVIRONMENT`,
+`COOKIE_SECURE` (never empty — empty parses as false), `TRUST_PROXY`,
+`HIBP_CHECK`, `CONNECTOR_ENCRYPTION_KEY` (base64 32B; unset = derived from
+`JWT_SECRET`), `RAZORPAY_KEY_ID`/`RAZORPAY_KEY_SECRET`/`RAZORPAY_WEBHOOK_SECRET`
++ `SELLER_STATE_CODE` (primary ₹ billing), `STRIPE_SECRET_KEY`,
+`STRIPE_WEBHOOK_SECRET`, `STRIPE_PRICE_STARTER|GROWTH|ENTERPRISE` (optional
+secondary), `BUNDLE_SIGNING_PRIVATE_KEY` (base64 raw 32-byte Ed25519 seed;
+ephemeral key + warning if unset), `INGEST_SIGNING_SECRET` (if set, ingest
+requires `X-Timestamp` + `X-Signature` hex HMAC-SHA256 of
+`"<timestamp>.<raw body>"`), `PORT` (platform-injected on Render).
 
 ## Notes
 - Auth: JWT access+refresh (org+role claims) or `X-API-Key: fp_...` (sha256-hashed at rest, scopes ingest/read/write).
 - RBAC: viewer read-only; owner/fde approve deployments + billing + deletes; owner manages members.
   Approval checkpoints require `confirm=true`; non-owner approvers must also give a `reason`.
 - Plan gating: environment/member creation over quota -> `402 {code:"plan_limit"}`.
-- Billing without Stripe keys -> `503 {code:"billing_not_configured"}`; webhook is
-  signature-verified when `STRIPE_WEBHOOK_SECRET` is set and idempotent on event id.
+- Billing without Razorpay (primary) or Stripe keys -> `503 {code:"billing_not_configured"}`;
+  webhooks are signature-verified when their secrets are set and idempotent on event id.
 - SLA uptime/burn computed from telemetry error rate vs target (7d window).
 - Docker CMD: `alembic upgrade head && python -m app.seed && uvicorn ... --port ${PORT:-8000}`.

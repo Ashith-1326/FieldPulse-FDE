@@ -143,14 +143,16 @@ function Deployments() {
   const [error, setError] = useState<string | null>(null);
   const [form, setForm] = useState({ environment_id: "", runbook_id: "", to_version: "" });
   const [runbook, setRunbook] = useState({ name: "", description: "", steps: "Pre-flight checks:check\nDeploy release:deploy\nVerify health:verify\nNotify client:notify" });
-  useEffect(() => { const id = params.get("open"); if (id) setOpenId(id); }, [params]);
+  useEffect(() => { setOpenId(params.get("open")); }, [params]);
   const q = useQuery({ queryKey: ["deployments", stateFilter], queryFn: () => api<Deployment[]>(`/deployments${stateFilter ? `?state=${stateFilter}` : ""}`) });
   const envs = useQuery({ queryKey: ["environments"], queryFn: () => api<Environment[]>("/environments") });
   const runbooks = useQuery({ queryKey: ["runbooks"], queryFn: () => api<Runbook[]>("/runbooks") });
   const createRunbook = useMutation({
     mutationFn: () => post<Runbook>("/runbooks", { name: runbook.name, description: runbook.description,
       steps: runbook.steps.split("\n").filter((l) => l.trim()).map((line, i) => {
-        const [title, kind] = line.split(":").map((s) => s.trim());
+        const cut = line.lastIndexOf(":");
+        const title = (cut > 0 ? line.slice(0, cut) : line).trim();
+        const kind = cut > 0 ? line.slice(cut + 1).trim() : "";
         return { order: i + 1, title: title || `Step ${i + 1}`, kind: ["check", "deploy", "verify", "notify"].includes(kind ?? "") ? kind : "check" };
       }) }),
     onSuccess: (r) => { setError(null); setForm((f) => ({ ...f, runbook_id: r.id })); qc.invalidateQueries({ queryKey: ["runbooks"] }); },
@@ -187,8 +189,14 @@ function Deployments() {
           </select></Field>
           <Field label="Target version"><input className={inputCls} required value={form.to_version}
             onChange={(e) => setForm((f) => ({ ...f, to_version: e.target.value }))} placeholder="v1.4.0" /></Field>
+          {(envs.isError || runbooks.isError) && <p role="alert" className="rounded-lg bg-rose/5 px-3 py-2 text-[13px] text-rose">
+            Could not load {envs.isError ? "environments" : "runbooks"}: {errMsg(envs.error ?? runbooks.error)}{" "}
+            <button type="button" className="font-medium underline" onClick={() => { envs.refetch(); runbooks.refetch(); }}>Retry</button></p>}
+          {!envs.isPending && !envs.isError && !envs.data?.length && <p className="text-[13px] text-muted">No environments yet — connect one on the Environments page first.</p>}
+          {!runbooks.isPending && !runbooks.isError && !runbooks.data?.length && <p className="text-[13px] text-muted">No runbooks yet — save one with the form beside this one.</p>}
           {error && <p role="alert" className="rounded-lg bg-rose/5 px-3 py-2 text-[13px] text-rose">{error}</p>}
-          <Btn type="submit" disabled={create.isPending}>{create.isPending ? "Creating draft…" : "Create draft deployment"}</Btn>
+          <Btn type="submit" disabled={create.isPending || envs.isPending || runbooks.isPending || envs.isError || runbooks.isError}>
+            {create.isPending ? "Creating draft…" : "Create draft deployment"}</Btn>
         </form></Card>
       <Card><CardHead title="New runbook" sub="One step per line as “Title:kind” where kind is check, deploy, verify or notify." />
         <form className="space-y-3 p-5" onSubmit={(e: FormEvent) => { e.preventDefault(); createRunbook.mutate(); }}>
@@ -224,7 +232,7 @@ function Deployments() {
                 <td className={tdCls}><Btn variant="ghost" onClick={() => setOpenId(d.id)}>Open</Btn></td>
               </tr>))}</tbody></table></div>}
     </Card>
-    {openId && <Detail id={openId} onClose={() => setOpenId(null)} />}
+    {openId && <Detail key={openId} id={openId} onClose={() => setOpenId(null)} />}
   </div>;
 }
-export default function DeploymentsPage() { return <Suspense><Deployments /></Suspense>; }
+export default function DeploymentsPage() { return <Suspense fallback={<Card><Skeleton rows={5} /></Card>}><Deployments /></Suspense>; }

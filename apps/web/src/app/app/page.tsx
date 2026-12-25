@@ -72,10 +72,12 @@ export default function OverviewPage() {
     <Card>
       <CardHead title="SLA burn rate" sub="Error-budget consumption relative to target. Above 1× burns budget faster than allowed; above 2× raises a drift incident." />
       <div className="space-y-3 px-5 py-4">
-        {!burn.length && <p className="text-sm text-muted">No environments reporting SLA data yet.</p>}
+        {envs.isError ? <ErrorBox error={envs.error} retry={() => envs.refetch()} />
+          : envs.isPending ? <p className="text-sm text-muted">Loading SLA data…</p>
+          : !burn.length && <p className="text-sm text-muted">No environments reporting SLA data yet.</p>}
         {burn.map((e) => {
           const r = Math.min(1, e.burn_rate / 3);
-          const color = e.burn_rate > 2 ? "#e11d48" : e.burn_rate > 1 ? "#d97706" : "#059669";
+          const color = e.burn_rate > 2 ? "#be123c" : e.burn_rate > 1 ? "#b45309" : "#047857";
           return <div key={e.id} className="grid items-center gap-2 sm:grid-cols-[180px_1fr_170px]">
             <p className="truncate text-[13px] font-medium text-ink">{e.name}</p>
             <div className="h-2 overflow-hidden rounded-full bg-slate-100" role="progressbar" aria-label={`${e.name} burn rate`}

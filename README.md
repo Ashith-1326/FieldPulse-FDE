@@ -27,9 +27,9 @@ flowchart LR
         REDIS[(Redis<br/>cache / rate limits)]
         WORKER[Optional worker<br/>drift sweep]
     end
-    WEB -->|JWT bearer| API
+    WEB -->|same-origin /api rewrite, HttpOnly cookie session| API
     AGENT -->|X-API-Key + optional HMAC| API
-    STRIPE -->|signed webhooks| API
+    RZP -->|signed webhooks| API
     API --> DB
     API --> REDIS
     WORKER --> DB
@@ -41,8 +41,10 @@ flowchart LR
   (write), `viewer` (read-only). Destructive, billing, and approval actions
   require `owner`/`fde` and an explicit `confirm=true` + reason. Every
   mutation is audit-logged; every tenant query is org-scoped.
-- **apps/web** — Next.js console. Talks to the API at
-  `NEXT_PUBLIC_API_URL` (build-time variable).
+- **apps/web** — Next.js console. Browser calls are same-origin
+  (`/api/v1/...`, HttpOnly cookie session); the web server rewrites them
+  to `API_INTERNAL_URL` (build-time variable; `NEXT_PUBLIC_API_URL` is
+  only the legacy fallback for that rewrite target).
 - **Postgres** — system of record. **Redis** — cache/rate-limiting; the API
   degrades to in-memory when `REDIS_URL` is `memory://` or unset
   (`/readyz` reports `redis: "memory"`).
@@ -132,8 +134,16 @@ idempotency, plan gating (402), and billing 503 without Razorpay keys.
 | `JWT_SECRET` | yes | Signs access/refresh tokens |
 | `CORS_ORIGINS` | yes | Comma-separated browser origins allowed to call the API |
 | `PORT` | no | API listen port (default 8000; Render injects its own) |
-| `NEXT_PUBLIC_API_URL` | web build | API base URL baked into the web bundle at build time |
-| `STRIPE_SECRET_KEY` | billing | Enables checkout/portal; without it billing returns 503 |
+| `API_INTERNAL_URL` | web build | API origin the web server rewrites `/api/*` to; baked in at build time (compose forces `http://api:8000`) |
+| `NEXT_PUBLIC_API_URL` | web build | Legacy fallback for the rewrite target if `API_INTERNAL_URL` is unset; keep equal to it |
+| `APP_URL` | yes (prod) | Public web origin; drives Secure cookies + CORS |
+| `ENVIRONMENT` | prod | `production` on Render |
+| `COOKIE_SECURE` / `TRUST_PROXY` / `HIBP_CHECK` | no | `true`/`true` on Render; never set `COOKIE_SECURE` empty (parses as false) |
+| `JWT_ACCESS_MINUTES` / `JWT_REFRESH_DAYS` | no | Session lifetimes (15 / 30) |
+| `CONNECTOR_ENCRYPTION_KEY` | prod | Base64 32-byte AES-GCM key for connector/TOTP secrets; unset = derived from `JWT_SECRET` (rotation then breaks decryption) |
+| `RAZORPAY_KEY_ID` / `RAZORPAY_KEY_SECRET` / `RAZORPAY_WEBHOOK_SECRET` | billing | Razorpay (₹/UPI) checkout + webhook; without keys billing returns 503 |
+| `SELLER_STATE_CODE` | billing | Seller state for CGST+SGST vs IGST (default `KA`) |
+| `STRIPE_SECRET_KEY` | billing | Optional secondary (international cards); enables Stripe checkout/portal |
 | `STRIPE_WEBHOOK_SECRET` | billing | Verifies Stripe webhook signatures |
 | `STRIPE_PRICE_STARTER` / `_GROWTH` / `_ENTERPRISE` | billing | Stripe Price IDs per plan |
 | `BUNDLE_SIGNING_PRIVATE_KEY` | recommended | Base64 raw 32-byte Ed25519 seed for bundle signatures; keep stable or old bundles stop verifying |
@@ -152,10 +162,11 @@ real secrets.
 - Invoices shown before Razorpay is configured are sandbox records, not real
   charges. Checkout/portal return `503 {code: "billing_not_configured"}`
   until Razorpay keys are set.
-- Free-tier hosting (Render) sleeps when idle (~50s cold wake) and the free
-  Postgres expires after ~30 days — see
-  [`docs/DEPLOY_RENDER.md`](docs/DEPLOY_RENDER.md). Treat the public demo as
-  ephemeral: data can disappear.
+- Free-tier hosting (Render) sleeps when idle (~50s cold wake). The
+  database is external Neon Postgres (the workspace's one free Render
+  Postgres/Key Value are used by another project; Redis runs in
+  `memory://` mode) — see [`docs/DEPLOY_RENDER.md`](docs/DEPLOY_RENDER.md).
+  Treat the public demo as ephemeral: free-tier data can disappear.
 - Without `BUNDLE_SIGNING_PRIVATE_KEY`, bundle signing uses an ephemeral
   per-boot key, so bundles signed before a restart will not verify after it.
 - Plan quotas (seats, environments, telemetry events) are enforced on

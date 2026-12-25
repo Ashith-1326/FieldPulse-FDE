@@ -13,8 +13,10 @@ from app.ssrf import validate_url
 from app.db import get_session
 from app.deps import Principal, get_principal, require_approve, require_scope, require_write
 from app.helpers import (StrictModel, PLAN_MAP, ApiError, audit, deployment_out, env_out, env_sla,
-                         incident_out, new_incident, telemetry_out, telemetry_series, usage_out)
-from app.models import Deployment, Environment, Incident, TelemetryEvent, utcnow
+                         incident_out, lock_org, new_incident, telemetry_out, telemetry_series,
+                         usage_out)
+from app.models import (Bundle, Deployment, DeploymentTransition, Environment, Incident,
+                        TelemetryEvent, utcnow)
 
 router = APIRouter(tags=["core"])
 
@@ -31,8 +33,13 @@ async def overview(session: AsyncSession = Depends(get_session), p: Principal = 
     env_rows = [await env_out(session, e) for e in envs]
     dep_counts = dict((await session.execute(select(Deployment.state, func.count())
         .where(Deployment.org_id == p.org.id).group_by(Deployment.state))).all())
-    open_inc = (await session.execute(select(Incident).where(
-        Incident.org_id == p.org.id, Incident.status.in_(("open", "acknowledged"))))).scalars().all()
+    from sqlalchemy import case
+    inc_row = (await session.execute(select(
+        func.count(), func.sum(case((Incident.severity == "sev1", 1), else_=0)),
+        func.sum(case((Incident.severity == "sev2", 1), else_=0))).where(
+        Incident.org_id == p.org.id,
+        Incident.status.in_(("open", "acknowledged"))))).one()
+    open_inc = {"total": inc_row[0], "sev1": int(inc_row[1] or 0), "sev2": int(inc_row[2] or 0)}
     recent_deps = (await session.execute(select(Deployment).where(Deployment.org_id == p.org.id)
         .order_by(Deployment.created_at.desc()).limit(5))).scalars().all()
     recent_incs = (await session.execute(select(Incident).where(Incident.org_id == p.org.id)
@@ -46,9 +53,8 @@ async def overview(session: AsyncSession = Depends(get_session), p: Principal = 
         "deployments": {"total": sum(dep_counts.values()), "promoted": dep_counts.get("PROMOTED", 0) + dep_counts.get("AUDITED", 0),
                         "rolled_back": dep_counts.get("ROLLED_BACK", 0),
                         "in_flight": dep_counts.get("DRAFT", 0) + dep_counts.get("VERIFYING", 0)},
-        "incidents": {"open": len(open_inc),
-                      "sev1": sum(1 for i in open_inc if i.severity == "sev1"),
-                      "sev2": sum(1 for i in open_inc if i.severity == "sev2")},
+        "incidents": {"open": open_inc["total"], "sev1": open_inc["sev1"],
+                      "sev2": open_inc["sev2"]},
         "sla": {"avg_uptime_pct": round(sum(uptimes) / len(uptimes), 3) if uptimes else 100.0,
                 "worst_burn_rate": max((r["burn_rate"] for r in env_rows), default=0.0)},
         "usage": await usage_out(session, p.org),
@@ -59,17 +65,24 @@ async def overview(session: AsyncSession = Depends(get_session), p: Principal = 
     }
 
 class EnvIn(StrictModel):
-    name: str = Field(min_length=1); client_name: str = ""
-    kind: str = "staging"; connector_type: str = "https"; connector_endpoint: str = ""
-    connector_secret: str | None = None; sla_target_pct: float = 99.9; current_version: str = ""
+    name: str = Field(min_length=1, max_length=200)
+    client_name: str = Field(default="", max_length=200)
+    kind: str = Field(default="staging", max_length=32)
+    connector_type: str = Field(default="https", max_length=100)
+    connector_endpoint: str = Field(default="", max_length=500)
+    connector_secret: str | None = Field(default=None, max_length=500)
+    sla_target_pct: float = Field(default=99.9, gt=0, le=100)
+    current_version: str = Field(default="", max_length=100)
 class EnvPatch(StrictModel):
-    name: str | None = None; desired_version: str | None = None
-    sla_target_pct: float | None = None; connector_endpoint: str | None = None
+    name: str | None = Field(default=None, max_length=200)
+    desired_version: str | None = Field(default=None, max_length=100)
+    sla_target_pct: float | None = Field(default=None, gt=0, le=100)
+    connector_endpoint: str | None = Field(default=None, max_length=500)
 
 @router.get("/environments")
 async def list_envs(session: AsyncSession = Depends(get_session), p: Principal = Depends(get_principal)):
     envs = (await session.execute(select(Environment).where(Environment.org_id == p.org.id)
-        .order_by(Environment.created_at))).scalars().all()
+        .order_by(Environment.created_at).limit(500))).scalars().all()
     return [await env_out(session, e) for e in envs]
 
 @router.post("/environments", status_code=201)
@@ -78,13 +91,16 @@ async def create_env(body: EnvIn, session: AsyncSession = Depends(get_session), 
     validate_url(body.connector_endpoint, resolve=False)  # DNS re-checked before any outbound fetch (ssrf.validate_url default)
     if body.kind not in ("staging", "production"):
         raise ApiError(422, "kind must be staging|production", "validation_error")
+    await lock_org(session, p.org.id)
     usage = await usage_out(session, p.org)
     if usage["environments"] >= usage["environment_quota"]:
         raise ApiError(402, f"Plan limit: {usage['environment_quota']} environments on {p.org.plan}", "plan_limit")
-    env = Environment(org_id=p.org.id, name=body.name, client_name=body.client_name, kind=body.kind,
+    env = Environment(org_id=p.org.id, name=sanitize_untrusted(body.name, 200),
+                      client_name=sanitize_untrusted(body.client_name, 200), kind=body.kind,
                       connector_type=body.connector_type, connector_endpoint=body.connector_endpoint,
-                      connector_secret=encrypt_secret(body.connector_secret or ""), current_version=body.current_version,
-                      desired_version=body.current_version, sla_target_pct=body.sla_target_pct, status="unknown")
+                      connector_secret=encrypt_secret(body.connector_secret or ""),
+                      current_version=sanitize_untrusted(body.current_version, 100),
+                      desired_version=sanitize_untrusted(body.current_version, 100), sla_target_pct=body.sla_target_pct, status="unknown")
     session.add(env); await session.flush()
     audit(session, p.org.id, p.actor, "environment.created", "environment", env.id, env.name)
     await session.commit()
@@ -109,7 +125,8 @@ async def patch_env(env_id: str, body: EnvPatch, session: AsyncSession = Depends
         validate_url(body.connector_endpoint, resolve=False)  # DNS re-checked before any outbound fetch (ssrf.validate_url default)
     for field_name, value in body.model_dump(exclude_unset=True).items():
         if value is not None:
-            setattr(env, field_name, value)
+            setattr(env, field_name,
+                    sanitize_untrusted(value, 200) if field_name in ("name", "desired_version") else value)
     audit(session, p.org.id, p.actor, "environment.updated", "environment", env.id, env.name)
     await session.commit()
     return await env_out(session, env)
@@ -122,6 +139,19 @@ async def delete_env(env_id: str, confirm: bool = Query(default=False),
         raise ApiError(400, "confirm=true required", "confirmation_required")
     env = await _env_or_404(session, p.org.id, env_id)
     audit(session, p.org.id, p.actor, "environment.deleted", "environment", env.id, env.name)
+    # Cascade explicitly: FK children would otherwise 500 on Postgres.
+    from sqlalchemy import delete as sa_delete
+    dep_ids = (await session.execute(select(Deployment.id).where(
+        Deployment.environment_id == env.id, Deployment.org_id == p.org.id))).scalars().all()
+    if dep_ids:
+        await session.execute(sa_delete(Bundle).where(Bundle.deployment_id.in_(dep_ids)))
+        await session.execute(sa_delete(DeploymentTransition).where(
+            DeploymentTransition.deployment_id.in_(dep_ids)))
+        await session.execute(sa_delete(Deployment).where(Deployment.id.in_(dep_ids)))
+    await session.execute(sa_delete(Incident).where(
+        Incident.environment_id == env.id, Incident.org_id == p.org.id))
+    await session.execute(sa_delete(TelemetryEvent).where(
+        TelemetryEvent.environment_id == env.id, TelemetryEvent.org_id == p.org.id))
     await session.delete(env); await session.commit()
     return {"deleted": True, "id": env_id}
 
@@ -145,18 +175,42 @@ def _verify_ingest_signature(raw: bytes, signature: str | None, timestamp: str |
     if not signature or not hmac.compare_digest(expected, signature.strip().lower()):
         raise ApiError(401, "Invalid X-Signature", "invalid_signature")
 
+def _json_object(raw: bytes) -> dict:
+    if len(raw) > 64 * 1024:
+        raise ApiError(413, "Ingest body too large", "payload_too_large")
+    try:
+        body = json.loads(raw or b"{}")
+    except json.JSONDecodeError:
+        raise ApiError(422, "Invalid JSON body", "validation_error")
+    if not isinstance(body, dict):
+        raise ApiError(422, "JSON object body required", "validation_error")
+    return body
+
+def _str_field(body: dict, name: str, max_len: int, default: str = "") -> str:
+    value = body.get(name, default)
+    if value is None:
+        return default
+    if not isinstance(value, str) or len(value) > max_len:
+        raise ApiError(422, f"{name} must be a string <= {max_len} chars", "validation_error")
+    return value
+
 @router.post("/ingest/telemetry")
 async def ingest_telemetry(request: Request, session: AsyncSession = Depends(get_session),
                            p: Principal = Depends(get_principal)):
     require_scope(p, "ingest")
     raw = await request.body()
     _verify_ingest_signature(raw, request.headers.get("x-signature"), request.headers.get("x-timestamp"))
-    try:
-        body = json.loads(raw or b"{}")
-    except json.JSONDecodeError:
-        raise ApiError(422, "Invalid JSON body", "validation_error")
-    event_id, env_id = str(body.get("event_id", "")), str(body.get("environment_id", ""))
-    kind = str(body.get("kind", "heartbeat"))
+    body = _json_object(raw)
+    event_id = _str_field(body, "event_id", 200)
+    env_id = _str_field(body, "environment_id", 64)
+    kind = _str_field(body, "kind", 32, "heartbeat")
+    latency = body.get("latency_ms")
+    if latency is not None and (isinstance(latency, bool)
+            or not isinstance(latency, (int, float)) or not (0 <= latency <= 3_600_000)):
+        raise ApiError(422, "latency_ms must be a number in [0, 3600000]", "validation_error")
+    if "error" in body and not isinstance(body["error"], bool):
+        raise ApiError(422, "error must be a boolean", "validation_error")
+    _str_field(body, "message", 10000); _str_field(body, "version", 100)
     if not event_id or not env_id:
         raise ApiError(422, "event_id and environment_id required", "validation_error")
     if kind not in ("heartbeat", "metric", "error", "deploy"):
@@ -166,14 +220,17 @@ async def ingest_telemetry(request: Request, session: AsyncSession = Depends(get
         TelemetryEvent.org_id == p.org.id, TelemetryEvent.event_id == event_id))).scalars().first()
     if existing:
         return {"accepted": True, "duplicate": True, "environment_status": env.status, "incident_created": False}
+    usage = await usage_out(session, p.org)
+    if usage["telemetry_events"] >= usage["telemetry_quota"]:
+        raise ApiError(402, f"Plan limit: {usage['telemetry_quota']} telemetry events/month on {p.org.plan}", "plan_limit")
     is_error = bool(body.get("error", kind == "error"))
     event = TelemetryEvent(org_id=p.org.id, environment_id=env.id, event_id=event_id, kind=kind,
-                           latency_ms=body.get("latency_ms"), error=is_error,
+                           latency_ms=latency, error=is_error,
                            message=sanitize_untrusted(body.get("message", ""), 2000))
     session.add(event)
     env.last_heartbeat_at = utcnow()
     if body.get("version") and kind == "deploy":
-        env.current_version = str(body["version"])
+        env.current_version = _str_field(body, "version", 100)
     await session.flush()
     # status from last-hour error rate
     since = utcnow() - timedelta(hours=1)
@@ -204,20 +261,18 @@ async def ingest_webhook(request: Request, session: AsyncSession = Depends(get_s
     require_scope(p, "ingest")
     raw = await request.body()
     _verify_ingest_signature(raw, request.headers.get("x-signature"), request.headers.get("x-timestamp"))
-    try:
-        body = json.loads(raw or b"{}")
-    except json.JSONDecodeError:
-        raise ApiError(422, "Invalid JSON body", "validation_error")
-    event_id = str(body.get("event_id", ""))
-    title = str(body.get("title", "")).strip()
+    body = _json_object(raw)
+    event_id = _str_field(body, "event_id", 200)
+    title = _str_field(body, "title", 500).strip()
+    _str_field(body, "detail", 10000); _str_field(body, "source", 100)
     if not event_id or not title:
         raise ApiError(422, "event_id and title required", "validation_error")
-    severity = str(body.get("severity", "sev3"))
+    severity = _str_field(body, "severity", 16, "sev3")
     if severity not in ("sev1", "sev2", "sev3", "sev4"):
         raise ApiError(422, "severity must be sev1..sev4", "validation_error")
-    env_id = body.get("environment_id") or None
+    env_id = _str_field(body, "environment_id", 64) or None
     if env_id:
-        await _env_or_404(session, p.org.id, str(env_id))
+        await _env_or_404(session, p.org.id, env_id)
     existing = (await session.execute(select(Incident).where(
         Incident.org_id == p.org.id, Incident.external_event_id == event_id))).scalars().first()
     if existing:
@@ -232,7 +287,7 @@ async def ingest_webhook(request: Request, session: AsyncSession = Depends(get_s
     return {"accepted": True, "duplicate": False, "incident": await incident_out(session, inc)}
 
 @router.get("/telemetry")
-async def list_telemetry(environment_id: str | None = None, limit: int = Query(default=100, le=500),
+async def list_telemetry(environment_id: str | None = None, limit: int = Query(default=100, ge=1, le=500),
                          session: AsyncSession = Depends(get_session), p: Principal = Depends(get_principal)):
     q = select(TelemetryEvent).where(TelemetryEvent.org_id == p.org.id)
     if environment_id:

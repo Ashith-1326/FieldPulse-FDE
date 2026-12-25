@@ -43,8 +43,11 @@ async def get_principal(request: Request, session: AsyncSession = Depends(get_se
         prefix = parse_api_key_prefix(x_api_key)
         if not prefix:
             raise ApiError(401, "Invalid API key", "invalid_api_key")
-        key = (await session.execute(select(ApiKey).where(ApiKey.prefix == prefix))).scalars().first()
-        if key is None or not hmac.compare_digest(key.key_hash, sha256_hex(x_api_key)):
+        candidates = (await session.execute(select(ApiKey).where(
+            ApiKey.prefix == prefix))).scalars().all()
+        key = next((k for k in candidates
+                    if hmac.compare_digest(k.key_hash, sha256_hex(x_api_key))), None)
+        if key is None:
             raise ApiError(401, "Invalid API key", "invalid_api_key")
         now = utcnow()
         exp = key.expires_at.replace(tzinfo=timezone.utc) if key.expires_at and key.expires_at.tzinfo is None else key.expires_at
@@ -53,10 +56,23 @@ async def get_principal(request: Request, session: AsyncSession = Depends(get_se
         org = await session.get(Org, key.org_id)
         if org is None:
             raise ApiError(401, "Invalid API key", "invalid_api_key")
+        scopes = list(key.scopes or [])
+        # Central scope gate for EVERY route: ingest keys may only ingest,
+        # read keys may only read, mutations need write. (Previously an
+        # ingest key satisfied require_write and could mint write keys.)
+        path = request.url.path
+        if "/ingest/" in path:
+            if not ({"ingest", "write"} & set(scopes)):
+                raise ApiError(403, "API key lacks ingest scope", "forbidden")
+        elif request.method in ("GET", "HEAD", "OPTIONS"):
+            if not ({"read", "write"} & set(scopes)):
+                raise ApiError(403, "API key lacks read scope", "forbidden")
+        elif "write" not in scopes:
+            raise ApiError(403, "API key lacks write scope", "forbidden")
         key.last_used_at = now
         await session.commit()
         await _bind_rls(session, org.id)
-        return Principal(org=org, role="fde", scopes=list(key.scopes or []), via_api_key=True)
+        return Principal(org=org, role="fde", scopes=scopes, via_api_key=True)
     token, via_cookie = None, False
     if authorization and authorization.lower().startswith("bearer "):
         token = authorization[7:].strip()
@@ -71,10 +87,16 @@ async def get_principal(request: Request, session: AsyncSession = Depends(get_se
         except pyjwt.PyJWTError:
             raise ApiError(401, "Invalid or expired token", "invalid_token")
         sid = claims.get("sid") or ""
-        if sid:
-            sess = await session.get(UserSession, sid)
-            if sess is None or sess.revoked_at is not None:
-                raise ApiError(401, "Session revoked", "session_revoked")
+        if not sid:
+            raise ApiError(401, "Session required", "session_revoked")
+        sess = await session.get(UserSession, sid)
+        if sess is None or sess.revoked_at is not None:
+            raise ApiError(401, "Session revoked", "session_revoked")
+        sess_exp = sess.expires_at.replace(tzinfo=timezone.utc) \
+            if sess.expires_at.tzinfo is None else sess.expires_at
+        if sess_exp <= utcnow() or sess.user_id != claims.get("sub") \
+                or sess.org_id != claims.get("org_id"):
+            raise ApiError(401, "Session revoked", "session_revoked")
         user = await session.get(User, claims.get("sub", ""))
         org = await session.get(Org, claims.get("org_id", ""))
         if user is None or org is None:
@@ -89,7 +111,7 @@ async def get_principal(request: Request, session: AsyncSession = Depends(get_se
 
 def require_write(p: Principal) -> None:
     if p.via_api_key:
-        if not ({"write", "ingest"} & set(p.scopes)):
+        if "write" not in p.scopes:
             raise ApiError(403, "API key lacks write scope", "forbidden")
     elif p.role not in WRITE_ROLES:
         raise ApiError(403, "Read-only role", "forbidden")
@@ -99,6 +121,11 @@ def require_approve(p: Principal) -> None:
         if "write" not in p.scopes:
             raise ApiError(403, "API key lacks write scope", "forbidden")
     elif p.role not in APPROVE_ROLES:
+        raise ApiError(403, "Requires owner or fde role", "forbidden")
+
+def require_human_approve(p: Principal) -> None:
+    """Billing / API-key management: human owner|fde only, never an API key."""
+    if p.via_api_key or p.role not in APPROVE_ROLES:
         raise ApiError(403, "Requires owner or fde role", "forbidden")
 
 def require_owner(p: Principal) -> None:

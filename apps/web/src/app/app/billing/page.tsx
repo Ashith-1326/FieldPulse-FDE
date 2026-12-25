@@ -17,7 +17,9 @@ function loadCheckout(): Promise<boolean> {
     if (window.Razorpay) return resolve(true);
     const s = document.createElement("script");
     s.src = "https://checkout.razorpay.com/v1/checkout.js";
-    s.onload = () => resolve(true); s.onerror = () => resolve(false);
+    const timer = setTimeout(() => { s.remove(); resolve(false); }, 15_000);
+    s.onload = () => { clearTimeout(timer); resolve(true); };
+    s.onerror = () => { clearTimeout(timer); s.remove(); resolve(false); };
     document.body.appendChild(s);
   });
 }
@@ -101,7 +103,7 @@ export default function BillingPage() {
     <motion.div className="grid gap-4 md:grid-cols-3" variants={staggerParent} initial="hidden" animate="show">
       {b.plans.map((p) => {
         const current = p.key === currentKey;
-        const total = Math.round(p.price_paise * 1.18);
+        const total = Math.round(p.price_paise * (1 + (p.gst_rate_pct ?? b.gst_rate_pct ?? 18) / 100));
         return <motion.div key={p.key} variants={staggerChild} layout={!reduced}
           whileHover={reduced ? undefined : { y: -3 }} transition={spring}>
         <Card className={cx("h-full p-5", current && "border-cobalt ring-1 ring-cobalt/30")}>
@@ -111,7 +113,7 @@ export default function BillingPage() {
               className="rounded-full bg-cobalt/10 px-2 py-0.5 text-[11px] font-medium text-cobalt">Current plan</motion.span>}
           </div>
           <p className="mt-3 text-3xl font-semibold text-ink"><Counter value={p.price_inr_month} prefix="₹" /><span className="text-sm font-normal text-muted"> / month excl. GST</span></p>
-          <p className="mt-1 text-xs text-muted">{inrPaise(total)} incl. 18% GST</p>
+          <p className="mt-1 text-xs text-muted">{inrPaise(total)} incl. {p.gst_rate_pct ?? b.gst_rate_pct ?? 18}% GST</p>
           <ul className="mt-3 space-y-1.5 text-[13px] text-muted">
             <li>{num(p.seats)} seats</li>
             <li>{num(p.environments)} environments</li>
@@ -127,13 +129,14 @@ export default function BillingPage() {
     <Card><CardHead title="GST billing profile" sub="GSTIN appears on tax invoices. State decides CGST+SGST vs IGST." />
       <div className="grid gap-4 p-5 md:grid-cols-3">
         <label className="text-xs font-medium text-muted">GSTIN (optional)
-          <input className={`${inputCls} mt-1 mono uppercase`} placeholder="29ABCDE1234F1Z5" maxLength={15}
+          <input className={`${inputCls} mt-1 mono uppercase`} placeholder="29ABCDE1234F1Z5" maxLength={15} disabled={!canApprove(role)}
+            pattern="[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]" title="15-character GSTIN, e.g. 29ABCDE1234F1Z5"
             value={profile.gstin} onChange={(e) => setProfile({ ...profile, gstin: e.target.value.toUpperCase() })} /></label>
         <label className="text-xs font-medium text-muted">Billing state code
-          <input className={`${inputCls} mt-1 mono uppercase`} placeholder="KA" maxLength={2}
+          <input className={`${inputCls} mt-1 mono uppercase`} placeholder="KA" maxLength={2} disabled={!canApprove(role)} pattern="[A-Z]{2}" title="Two-letter state code, e.g. KA"
             value={profile.billing_state_code} onChange={(e) => setProfile({ ...profile, billing_state_code: e.target.value.toUpperCase() })} /></label>
         <label className="text-xs font-medium text-muted">Phone (+91)
-          <input className={`${inputCls} mt-1 mono`} placeholder="+919876543210" maxLength={13}
+          <input className={`${inputCls} mt-1 mono`} placeholder="+919876543210" maxLength={13} disabled={!canApprove(role)} type="tel" pattern="\+91[0-9]{10}" title="+91 followed by 10 digits"
             value={profile.phone} onChange={(e) => setProfile({ ...profile, phone: e.target.value })} /></label>
       </div>
       {canApprove(role) && <div className="border-t border-line px-5 py-4">
@@ -142,7 +145,7 @@ export default function BillingPage() {
     <Card><CardHead title="GST invoices" sub="Sandbox invoices are labeled and never charged." />
       {!b.invoices.length ? <div className="p-5"><Empty title="No invoices yet" sub="Invoices appear here after the first UPI payment or billing period." /></div>
         : <div className="overflow-x-auto"><table className={tableCls}>
-          <thead><tr className="border-b border-line">{["Invoice", "Total", "GST breakdown", "Status", "Period"].map((h) => <th key={h} className={thCls}>{h}</th>)}</tr></thead>
+          <thead><tr className="border-b border-line">{["Invoice", "Total", "GST breakdown", "Status", "Period", ""].map((h) => <th key={h} className={thCls}>{h}</th>)}</tr></thead>
           <tbody className="divide-y divide-line">{b.invoices.map((inv, idx) => (
             <motion.tr key={inv.id} className="hover:bg-canvas"
               initial={{ opacity: 0, y: reduced ? 0 : 5 }} animate={{ opacity: 1, y: 0 }}
@@ -156,10 +159,12 @@ export default function BillingPage() {
                   : `CGST ${inrPaise(inv.cgst_paise)} + SGST ${inrPaise(inv.sgst_paise)}`}</td>
               <td className={tdCls}><Badge value={inv.status} /></td>
               <td className={`${tdCls} text-xs text-muted`}>{fmtDay(inv.period_start)} – {fmtDay(inv.period_end)}</td>
+              <td className={tdCls}>{inv.hosted_url && (
+                <a href={inv.hosted_url} target="_blank" rel="noreferrer" className="text-xs font-medium text-cobalt hover:underline">View invoice</a>)}</td>
             </motion.tr>))}</tbody></table></div>}
     </Card>
     {pending && <ConfirmModal open title={pending.label} busy={pay.isPending}
-      body="Razorpay checkout opens next — pay by UPI, card, netbanking or wallet. Amount includes 18% GST. Nothing is charged until you complete payment there."
+      body={`Razorpay checkout opens next — pay by UPI, card, netbanking or wallet. Amount includes ${b.gst_rate_pct ?? 18}% GST. Nothing is charged until you complete payment there.`}
       actionLabel="Open Razorpay checkout" onClose={() => setPending(null)} onConfirm={() => pay.mutate(pending.plan)} />}
   </div>;
 }

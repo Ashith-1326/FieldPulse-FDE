@@ -88,20 +88,39 @@ async def test_incident_webhook_idempotency(client):
 
 
 async def test_stripe_webhook_idempotency_unsigned(client):
-    # No STRIPE_WEBHOOK_SECRET in test env: unsigned mode must still dedupe.
+    # Unsigned webhook (no secret configured) must fail closed, never activate.
+    import hashlib, hmac, json, time
+    from app.config import settings
     event = {
         "id": uniq("evt_stripe"),
         "type": "checkout.session.completed",
         "data": {"object": {"id": uniq("cs_test"), "metadata": {}}},
     }
-    first = await client.post(f"{BASE}/billing/webhook", json=event)
-    assert first.status_code == 200, first.text
-    assert first.json().get("received") is True, first.text
-    assert first.json().get("duplicate") in (False, None), first.text
-
-    second = await client.post(f"{BASE}/billing/webhook", json=event)
-    assert second.status_code == 200, second.text
-    assert second.json().get("duplicate") is True, second.text
+    unsigned = await client.post(f"{BASE}/billing/webhook", json=event)
+    assert unsigned.status_code == 503, unsigned.text
+    # Signed webhook dedupes by event id.
+    object.__setattr__(settings, "stripe_webhook_secret", "whsec_test_secret")
+    try:
+        raw = json.dumps(event).encode()
+        ts = int(time.time())
+        sig = hmac.new(b"whsec_test_secret", f"{ts}.".encode() + raw, hashlib.sha256).hexdigest()
+        headers = {"Content-Type": "application/json",
+                   "Stripe-Signature": f"t={ts},v1={sig}"}
+        first = await client.post(f"{BASE}/billing/webhook", content=raw, headers=headers)
+        assert first.status_code == 200, first.text
+        assert first.json().get("received") is True, first.text
+        assert first.json().get("duplicate") in (False, None), first.text
+        second = await client.post(f"{BASE}/billing/webhook", content=raw, headers=headers)
+        assert second.status_code == 200, second.text
+        assert second.json().get("duplicate") is True, second.text
+        # Stale timestamp replay rejected by Stripe tolerance window.
+        stale = ts - 3600
+        sig2 = hmac.new(b"whsec_test_secret", f"{stale}.".encode() + raw, hashlib.sha256).hexdigest()
+        replay = await client.post(f"{BASE}/billing/webhook", content=raw, headers={
+            "Content-Type": "application/json", "Stripe-Signature": f"t={stale},v1={sig2}"})
+        assert replay.status_code == 400, replay.text
+    finally:
+        object.__setattr__(settings, "stripe_webhook_secret", "")
 
 
 async def test_billing_not_configured_503(client):

@@ -1,5 +1,9 @@
 # FieldPulse FDE — local stack. Copy .env.example to .env first (optional;
 # every variable below has a local-dev default).
+# All published ports bind to 127.0.0.1 only: this stack ships dev-default
+# credentials, so it must not be reachable from the LAN. Remove the
+# 127.0.0.1: prefix deliberately if you need LAN access, and change
+# JWT_SECRET / POSTGRES_PASSWORD first.
 services:
   postgres:
     image: postgres:16-alpine
@@ -8,11 +12,11 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:-fieldpulse}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-fieldpulse}
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - fieldpulse-pgdata:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-fieldpulse}"]
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-fieldpulse} -d $${POSTGRES_DB:-fieldpulse}"]
       interval: 5s
       timeout: 3s
       retries: 10
@@ -20,7 +24,7 @@ services:
   redis:
     image: redis:7-alpine
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -30,59 +34,95 @@ services:
   api:
     build:
       context: ./apps/api
+    restart: unless-stopped
     environment:
-      DATABASE_URL: ${DATABASE_URL:-postgresql+psycopg://fieldpulse:fieldpulse@postgres:5432/fieldpulse}
-      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      # Forced to the compose services, NOT interpolated from .env: the
+      # .env.example DATABASE_URL/REDIS_URL point at localhost for host
+      # runs and would be unreachable (and wrong-driver) in a container.
+      DATABASE_URL: postgresql://${POSTGRES_USER:-fieldpulse}:${POSTGRES_PASSWORD:-fieldpulse}@postgres:5432/${POSTGRES_DB:-fieldpulse}
+      REDIS_URL: redis://redis:6379/0
       JWT_SECRET: ${JWT_SECRET:-dev-only-change-me}
+      JWT_ACCESS_MINUTES: ${JWT_ACCESS_MINUTES:-15}
+      JWT_REFRESH_DAYS: ${JWT_REFRESH_DAYS:-30}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000}
+      APP_URL: ${APP_URL:-http://localhost:3000}
+      ENVIRONMENT: ${ENVIRONMENT:-development}
+      # Explicit false for local http; never pass COOKIE_SECURE empty
+      # (empty parses as false in config.py, silently, even in prod).
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      TRUST_PROXY: ${TRUST_PROXY:-false}
+      HIBP_CHECK: ${HIBP_CHECK:-false}
+      RAZORPAY_KEY_ID: ${RAZORPAY_KEY_ID:-}
+      RAZORPAY_KEY_SECRET: ${RAZORPAY_KEY_SECRET:-}
+      RAZORPAY_WEBHOOK_SECRET: ${RAZORPAY_WEBHOOK_SECRET:-}
+      SELLER_STATE_CODE: ${SELLER_STATE_CODE:-KA}
       STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}
       STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET:-}
       STRIPE_PRICE_STARTER: ${STRIPE_PRICE_STARTER:-}
       STRIPE_PRICE_GROWTH: ${STRIPE_PRICE_GROWTH:-}
       STRIPE_PRICE_ENTERPRISE: ${STRIPE_PRICE_ENTERPRISE:-}
+      CONNECTOR_ENCRYPTION_KEY: ${CONNECTOR_ENCRYPTION_KEY:-}
       BUNDLE_SIGNING_PRIVATE_KEY: ${BUNDLE_SIGNING_PRIVATE_KEY:-}
-      API_PATH: /srv/api
       INGEST_SIGNING_SECRET: ${INGEST_SIGNING_SECRET:-}
       PORT: "8000"
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     depends_on:
       postgres:
         condition: service_healthy
       redis:
         condition: service_healthy
+    # Healthcheck comes from apps/api/Dockerfile (/readyz).
 
   web:
     build:
       context: ./apps/web
       args:
+        # Build-time rewrite target: the web CONTAINER proxies /api/* to
+        # the api container, so this must be the compose service name,
+        # not localhost (localhost:8000 inside the web container is the
+        # web container itself). NEXT_PUBLIC_API_URL is only the legacy
+        # fallback in next.config.mjs; no browser code reads it.
+        API_INTERNAL_URL: http://api:8000
         NEXT_PUBLIC_API_URL: http://localhost:8000
+    restart: unless-stopped
     environment:
-      NEXT_PUBLIC_API_URL: http://localhost:8000
       PORT: "3000"
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"
     depends_on:
-      - api
+      api:
+        condition: service_healthy
+    # Healthcheck comes from apps/web/Dockerfile (/api/health).
 
   # Optional background worker (drift sweep / scheduled jobs).
   # Not part of the free Render blueprint. Start with:
   #   docker compose --profile worker up worker
+  # Default: direct-DB mode. Set API_URL + API_KEY in .env for HTTP mode.
   worker:
     profiles: ["worker"]
     build:
       context: ./apps/api
+    restart: unless-stopped
     command: ["python", "/worker/worker.py"]
     volumes:
       - ./apps/worker:/worker:ro
     environment:
-      DATABASE_URL: ${DATABASE_URL:-postgresql+psycopg://fieldpulse:fieldpulse@postgres:5432/fieldpulse}
-      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      DATABASE_URL: postgresql://${POSTGRES_USER:-fieldpulse}:${POSTGRES_PASSWORD:-fieldpulse}@postgres:5432/${POSTGRES_DB:-fieldpulse}
+      REDIS_URL: redis://redis:6379/0
+      # Must match the api service: while CONNECTOR_ENCRYPTION_KEY is
+      # unset, the encryption key derives from JWT_SECRET.
       JWT_SECRET: ${JWT_SECRET:-dev-only-change-me}
+      CONNECTOR_ENCRYPTION_KEY: ${CONNECTOR_ENCRYPTION_KEY:-}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000}
+      APP_URL: ${APP_URL:-http://localhost:3000}
+      ENVIRONMENT: ${ENVIRONMENT:-development}
       BUNDLE_SIGNING_PRIVATE_KEY: ${BUNDLE_SIGNING_PRIVATE_KEY:-}
-      API_PATH: /srv/api
       INGEST_SIGNING_SECRET: ${INGEST_SIGNING_SECRET:-}
+      API_PATH: /srv/api
+      API_URL: ${API_URL:-}
+      API_KEY: ${API_KEY:-}
+      SWEEP_INTERVAL_SECONDS: ${SWEEP_INTERVAL_SECONDS:-300}
     depends_on:
       postgres:
         condition: service_healthy

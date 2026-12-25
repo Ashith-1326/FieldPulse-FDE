@@ -4,12 +4,12 @@
   --color-card: #ffffff;
   --color-line: #e2e8f0;
   --color-ink: #0f172a;
-  --color-muted: #64748b;
-  --color-cobalt: #2563eb;
-  --color-emerald: #059669;
-  --color-amber: #d97706;
-  --color-rose: #e11d48;
-  --color-violet: #7c3aed;
+  --color-muted: #52637d;
+  --color-cobalt: #1d4ed8;
+  --color-emerald: #047857;
+  --color-amber: #b45309;
+  --color-rose: #be123c;
+  --color-violet: #6d28d9;
   --font-sans: var(--font-inter), ui-sans-serif, system-ui, sans-serif;
   --font-mono: var(--font-jetbrains), ui-monospace, monospace;
 }
@@ -45,5 +45,5 @@ input:focus-visible, select:focus-visible, textarea:focus-visible, button:focus-
 tr.fp-spotlight::after { border-radius: 0; }
 [data-motion="reduced"] .fp-spotlight::after { display: none; }
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; scroll-behavior: auto !important; }
+  *, *::before, *::after { animation: none !important; transition-duration: .01ms !important; scroll-behavior: auto !important; }
 }

@@ -98,7 +98,7 @@ function Environments() {
   const { reduced, spring } = useMotion();
   const [error, setError] = useState<string | null>(null);
   const [form, setForm] = useState({ name: "", client_name: "", kind: "production", connector_type: "https-webhook", connector_endpoint: "", connector_secret: "", sla_target_pct: "99.9", current_version: "" });
-  useEffect(() => { const id = params.get("open"); if (id) setOpenId(id); }, [params]);
+  useEffect(() => { setOpenId(params.get("open")); }, [params]);
   const q = useQuery({ queryKey: ["environments"], queryFn: () => api<Environment[]>("/environments") });
   const create = useMutation({
     mutationFn: () => post<Environment>("/environments", {
@@ -128,7 +128,7 @@ function Environments() {
         <Field label="Connector type"><select className={inputCls} value={form.connector_type} onChange={set("connector_type")}>
           <option value="https-webhook">HTTPS webhook</option><option value="agent">FieldPulse agent</option>
           <option value="kubernetes">Kubernetes</option><option value="ssh">SSH</option></select></Field>
-        <Field label="Connector endpoint"><input className={inputCls} required value={form.connector_endpoint} onChange={set("connector_endpoint")} placeholder="https://client.example.com/fieldpulse" /></Field>
+        <Field label="Connector endpoint"><input className={inputCls} type="url" required value={form.connector_endpoint} onChange={set("connector_endpoint")} placeholder="https://client.example.com/fieldpulse" /></Field>
         <Field label="Connector secret (optional)" hint="Stored server-side and only ever shown masked.">
           <input className={inputCls} type="password" value={form.connector_secret} onChange={set("connector_secret")} autoComplete="off" /></Field>
         <Field label="SLA target (%)"><input className={inputCls} type="number" step="0.01" min="90" max="100" required value={form.sla_target_pct} onChange={set("sla_target_pct")} /></Field>
@@ -167,7 +167,7 @@ function Environments() {
                 <td className={tdCls}><Btn variant="ghost" onClick={() => setOpenId(e.id)}>Open</Btn></td>
               </motion.tr>))}</tbody></table></div>}
     </Card>
-    {openId && <Detail id={openId} onClose={() => setOpenId(null)} />}
+    {openId && <Detail key={openId} id={openId} onClose={() => setOpenId(null)} />}
   </div>;
 }
-export default function EnvironmentsPage() { return <Suspense><Environments /></Suspense>; }
+export default function EnvironmentsPage() { return <Suspense fallback={<Card><Skeleton rows={5} /></Card>}><Environments /></Suspense>; }

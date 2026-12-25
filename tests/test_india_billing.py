@@ -52,6 +52,14 @@ async def test_razorpay_order_mocked_and_verify(client, monkeypatch):
         captured.update(amount=amount_paise, receipt=receipt, notes=notes)
         return {"id": "order_test123", "amount": amount_paise, "currency": "INR"}
     monkeypatch.setattr(admin.rzp, "create_order", fake_create)
+    async def fake_fetch_order(order_id):
+        return {"id": order_id, "amount": 589882, "status": "paid",
+                "notes": {"org_id": captured["notes"]["org_id"], "plan": "starter"}}
+    async def fake_fetch_payment(payment_id):
+        return {"id": payment_id, "order_id": "order_test123", "amount": 589882,
+                "status": "captured"}
+    monkeypatch.setattr(admin.rzp, "fetch_order", fake_fetch_order)
+    monkeypatch.setattr(admin.rzp, "fetch_payment", fake_fetch_payment)
     owner = await register(client)
     tok = auth(owner["access_token"])
     # GST profile: intra-state KA -> CGST+SGST; bad GSTIN/phone rejected
