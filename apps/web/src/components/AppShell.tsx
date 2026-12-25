@@ -4,7 +4,7 @@ import { AnimatePresence, motion } from "framer-motion";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { api, tokens } from "@/lib/api";
+import { api, logout } from "@/lib/api";
 import { useAuth } from "@/lib/auth-store";
 import type { Deployment, Environment, Incident, Me } from "@/lib/types";
 import { Badge, cx } from "./ui";
@@ -110,9 +110,8 @@ export default function AppShell({ children }: { children: ReactNode }) {
   const [checked, setChecked] = useState(false);
 
   useEffect(() => {
-    if (!tokens.get()) { router.replace("/login"); return; }
     api<Me>("/auth/me").then((me) => { set(me.user, me.org, me.role); setChecked(true); })
-      .catch(() => { tokens.clear(); clear(); router.replace("/login"); });
+      .catch(() => { clear(); router.replace("/login"); });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   useEffect(() => {
@@ -156,7 +155,7 @@ export default function AppShell({ children }: { children: ReactNode }) {
         <p className="truncate text-xs font-medium text-ink">{user?.email}</p>
         <p className="mt-0.5 text-[11px] text-muted">Role: {role?.replace("_", " ") ?? "—"}{role === "viewer" ? " · read only" : ""}</p>
         <button className="mt-2 text-xs font-medium text-cobalt hover:underline"
-          onClick={() => { tokens.clear(); clear(); router.replace("/login"); }}>Sign out</button>
+          onClick={async () => { await logout(); clear(); router.replace("/login"); }}>Sign out</button>
       </div>
     </aside>
     <div className="relative z-10 min-w-0">
@@ -170,7 +169,7 @@ export default function AppShell({ children }: { children: ReactNode }) {
             Search or jump… <kbd className="mono rounded border border-line bg-canvas px-1 text-[10px]">⌘K</kbd>
           </motion.button>
           <button className="rounded-lg border border-line px-3 py-1.5 text-[13px] text-muted lg:hidden"
-            onClick={() => { tokens.clear(); clear(); router.replace("/login"); }}>Sign out</button>
+            onClick={async () => { await logout(); clear(); router.replace("/login"); }}>Sign out</button>
         </div>
       </header>
       <main className="mx-auto w-full max-w-6xl px-4 py-6 sm:px-6">{children}</main>

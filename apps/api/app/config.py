@@ -25,7 +25,7 @@ class Settings:
     database_url: str = "sqlite+aiosqlite:///./fieldpulse.db"
     redis_url: str = "memory://"
     jwt_secret: str = "dev-insecure-secret-change-me"
-    jwt_access_minutes: int = 60
+    jwt_access_minutes: int = 15
     jwt_refresh_days: int = 30
     cors_origins_extra: tuple[str, ...] = field(default_factory=tuple)
     razorpay_key_id: str = ""
@@ -38,6 +38,11 @@ class Settings:
     bundle_signing_private_key: str = ""
     ingest_signing_secret: str = ""
     app_url: str = "http://localhost:3000"
+    connector_encryption_key: str = ""
+    cookie_secure: bool | None = None
+    hibp_check: bool = False
+    trust_proxy: bool = False
+    environment: str = "development"
     port: int = 8000
     version: str = "1.0.0"
     @property
@@ -52,6 +57,11 @@ class Settings:
         if "neon.tech" in self.database_url or "supabase" in self.database_url:
             return {"ssl": True}
         return {}
+    @property
+    def secure_cookies(self) -> bool:
+        if self.cookie_secure is not None:
+            return self.cookie_secure
+        return self.app_url.startswith("https://") or self.environment == "production"
     @property
     def razorpay_configured(self) -> bool:
         return bool(self.razorpay_key_id and self.razorpay_key_secret)
@@ -71,7 +81,7 @@ def _load() -> Settings:
         database_url=normalize_database_url(env.get("DATABASE_URL", "sqlite+aiosqlite:///./fieldpulse.db")),
         redis_url=env.get("REDIS_URL", "memory://") or "memory://",
         jwt_secret=jwt_secret,
-        jwt_access_minutes=int(env.get("JWT_ACCESS_MINUTES", "60")),
+        jwt_access_minutes=int(env.get("JWT_ACCESS_MINUTES", "15")),
         jwt_refresh_days=int(env.get("JWT_REFRESH_DAYS", "30")),
         cors_origins_extra=tuple(o.strip() for o in env.get("CORS_ORIGINS", "").split(",") if o.strip()),
         razorpay_key_id=env.get("RAZORPAY_KEY_ID", ""),
@@ -85,6 +95,11 @@ def _load() -> Settings:
         ingest_signing_secret=env.get("INGEST_SIGNING_SECRET", ""),
         app_url=env.get("APP_URL", env.get("RENDER_EXTERNAL_URL", "http://localhost:3000")),
         port=int(env.get("PORT", "8000")),
+        connector_encryption_key=env.get("CONNECTOR_ENCRYPTION_KEY", ""),
+        cookie_secure=(env["COOKIE_SECURE"].lower() in ("1", "true", "yes")) if "COOKIE_SECURE" in env else None,
+        hibp_check=env.get("HIBP_CHECK", "").lower() in ("1", "true", "yes"),
+        trust_proxy=env.get("TRUST_PROXY", "").lower() in ("1", "true", "yes"),
+        environment=env.get("ENVIRONMENT", "production" if env.get("RENDER") else "development"),
     )
 
 @lru_cache(maxsize=1)

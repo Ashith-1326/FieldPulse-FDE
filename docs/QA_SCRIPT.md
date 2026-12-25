@@ -126,3 +126,20 @@ With Stripe test keys configured (see `docs/DEPLOY_RENDER.md`):
 - UPI test flow: Billing → Pay with UPI / Razorpay → checkout → UPI →
   test VPA `success@razorpay` (failure: `failure@razorpay`) → plan activates,
   GST invoice appears. Times display in IST; numbers use en-IN grouping.
+
+
+## Security / auth QA
+
+1. Sign in: browser devtools -> Application -> Cookies shows `fp_access` and
+   `fp_refresh`, both HttpOnly + SameSite=Strict; localStorage holds no token
+   (only the motion preference).
+2. Wait 15+ min (or delete `fp_access`): next action silently refreshes once
+   and retries; replaying an old `fp_refresh` value returns 401 and kills
+   the session family.
+3. Settings -> Account security: set up authenticator MFA, save recovery
+   codes, sign out, sign in -> MFA challenge appears; a recovery code works
+   once. "Sign out everywhere" revokes all sessions.
+4. Six wrong-password logins trigger 429 backoff.
+5. Create an environment with connector endpoint `https://169.254.169.254/`
+   -> 422 ssrf_blocked. Connector secret displays only as a mask.
+6. Audit page / `GET /api/v1/audit/verify` -> `valid: true`.

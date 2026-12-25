@@ -1,3 +1,41 @@
 /** @type {import('next').NextConfig} */
-const nextConfig = { output: "standalone", reactStrictMode: true, poweredByHeader: false };
+// Same-origin API proxy: browser only talks to the web origin, so session
+// cookies are first-party HttpOnly. API origin is a build-time value
+// (API_INTERNAL_URL, falling back to NEXT_PUBLIC_API_URL for compatibility).
+const apiOrigin = (process.env.API_INTERNAL_URL || process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000").replace(/\/$/, "");
+const csp = [
+  "default-src 'self'",
+  // Next hydration needs inline scripts; no unsafe-eval. Razorpay checkout only.
+  "script-src 'self' 'unsafe-inline' https://checkout.razorpay.com",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: blob:",
+  "font-src 'self' data:",
+  "connect-src 'self' https://checkout.razorpay.com https://api.razorpay.com",
+  "frame-src https://checkout.razorpay.com https://api.razorpay.com",
+  "frame-ancestors 'none'",
+  "base-uri 'self'",
+  "form-action 'self' https://checkout.razorpay.com",
+  "object-src 'none'",
+].join("; ");
+const nextConfig = {
+  output: "standalone",
+  reactStrictMode: true,
+  poweredByHeader: false,
+  async rewrites() {
+    return [{ source: "/api/:path*", destination: `${apiOrigin}/api/:path*` }];
+  },
+  async headers() {
+    return [{
+      source: "/:path*",
+      headers: [
+        { key: "Content-Security-Policy", value: csp },
+        { key: "Strict-Transport-Security", value: "max-age=31536000; includeSubDomains" },
+        { key: "X-Frame-Options", value: "DENY" },
+        { key: "X-Content-Type-Options", value: "nosniff" },
+        { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
+        { key: "Permissions-Policy", value: "camera=(), microphone=(), geolocation=()" },
+      ],
+    }];
+  },
+};
 export default nextConfig;

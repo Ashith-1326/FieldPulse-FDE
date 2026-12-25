@@ -3,7 +3,7 @@ from __future__ import annotations
 import json, re, uuid
 from datetime import timedelta
 from datetime import datetime, timezone
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, Header, Query, Request
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
@@ -11,11 +11,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import settings
 from app.db import get_session
 from app.deps import Principal, get_principal, require_approve, require_owner, require_write
-from app.helpers import PLANS, PLAN_MAP, ROLES, ApiError, audit, audit_out, gst_breakdown, iso, usage_out
+from app.helpers import (PLANS, StrictModel, PLAN_MAP, ROLES, ApiError, audit, audit_out,
+                         gst_breakdown, idempotent_replay, idempotent_store, iso, usage_out)
 from app import razorpay as rzp
 from app.models import (ApiKey, AuditLog, Invoice, Membership, Org, PaymentEvent,
                         StripeEvent, Subscription, User, utcnow)
-from app.security import hash_password, new_api_key
+from app.security import hash_password, new_api_key, password_policy_error
 
 router = APIRouter(tags=["admin"])
 
@@ -51,9 +52,9 @@ async def billing(session: AsyncSession = Depends(get_session), p: Principal = D
             "profile": {"gstin": p.org.gstin, "billing_state_code": p.org.billing_state_code,
                         "phone": p.org.phone}}
 
-class CheckoutIn(BaseModel):
+class CheckoutIn(StrictModel):
     plan: str; confirm: bool = False
-class PortalIn(BaseModel):
+class PortalIn(StrictModel):
     confirm: bool = False
 
 def _require_billing() -> None:
@@ -200,7 +201,7 @@ async def stripe_webhook(request: Request, session: AsyncSession = Depends(get_s
 GSTIN_RE = re.compile(r"^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][0-9A-Z]Z[0-9A-Z]$")
 PHONE_RE = re.compile(r"^\+91[6-9][0-9]{9}$")
 
-class BillingProfileIn(BaseModel):
+class BillingProfileIn(StrictModel):
     gstin: str | None = None; billing_state_code: str | None = None; phone: str | None = None
 
 @router.put("/billing/profile")
@@ -250,8 +251,11 @@ async def _activate_plan(session, org: Org, plan: str, provider: str,
     return inv
 
 @router.post("/billing/razorpay/order")
-async def razorpay_order(body: CheckoutIn, session: AsyncSession = Depends(get_session), p: Principal = Depends(get_principal)):
+async def razorpay_order(body: CheckoutIn, session: AsyncSession = Depends(get_session), p: Principal = Depends(get_principal), idempotency_key: str | None = Header(default=None)):
     require_approve(p)
+    replay = await idempotent_replay(session, p.org.id, f"razorpay-order:{body.plan}", idempotency_key)
+    if replay is not None:
+        return replay
     if not body.confirm:
         raise ApiError(400, "confirm=true required", "confirmation_required")
     if body.plan not in PLAN_MAP:
@@ -264,12 +268,14 @@ async def razorpay_order(body: CheckoutIn, session: AsyncSession = Depends(get_s
     except Exception as exc:
         raise ApiError(502, f"Razorpay order failed: {exc.__class__.__name__}", "razorpay_error")
     audit(session, p.org.id, p.actor, "billing.razorpay_order", "subscription", p.org.id, body.plan)
+    out = {"order_id": order["id"], "amount_paise": gst["total_paise"], "currency": "INR",
+           "key_id": settings.razorpay_key_id, "plan": body.plan, "gst": gst,
+           "name": "FieldPulse FDE", "description": f"{PLAN_MAP[body.plan]['name']} plan (incl. 18% GST)"}
+    await idempotent_store(session, p.org.id, f"razorpay-order:{body.plan}", idempotency_key, out)
     await session.commit()
-    return {"order_id": order["id"], "amount_paise": gst["total_paise"], "currency": "INR",
-            "key_id": settings.razorpay_key_id, "plan": body.plan, "gst": gst,
-            "name": "FieldPulse FDE", "description": f"{PLAN_MAP[body.plan]['name']} plan (incl. 18% GST)"}
+    return out
 
-class RazorpayVerifyIn(BaseModel):
+class RazorpayVerifyIn(StrictModel):
     plan: str; razorpay_order_id: str; razorpay_payment_id: str; razorpay_signature: str
 
 @router.post("/billing/razorpay/verify")
@@ -320,9 +326,9 @@ async def razorpay_webhook(request: Request, session: AsyncSession = Depends(get
     return {"received": True, "duplicate": False}
 
 # ---- Members ----
-class MemberIn(BaseModel):
-    email: str; password: str = Field(min_length=8); role: str = "viewer"
-class MemberPatch(BaseModel):
+class MemberIn(StrictModel):
+    email: str; password: str = Field(min_length=10, max_length=256); role: str = "viewer"
+class MemberPatch(StrictModel):
     role: str
 
 @router.get("/members")
@@ -343,6 +349,9 @@ async def create_member(body: MemberIn, session: AsyncSession = Depends(get_sess
     email = body.email.strip().lower()
     user = (await session.execute(select(User).where(User.email == email))).scalars().first()
     if user is None:
+        err = password_policy_error(body.password, email)
+        if err:
+            raise ApiError(422, err, "weak_password")
         user = User(email=email, password_hash=hash_password(body.password))
         session.add(user); await session.flush()
     existing = (await session.execute(select(Membership).where(
@@ -396,15 +405,16 @@ async def delete_member(user_id: str, confirm: bool = Query(default=False),
     return {"deleted": True, "user_id": user_id}
 
 # ---- API keys ----
-class ApiKeyIn(BaseModel):
-    name: str = Field(min_length=1); scopes: list[str] = ["read"]
+class ApiKeyIn(StrictModel):
+    name: str = Field(min_length=1); scopes: list[str] = ["read"]; expires_in_days: int | None = Field(default=90, ge=1, le=365)
 
 @router.get("/api-keys")
 async def list_api_keys(session: AsyncSession = Depends(get_session), p: Principal = Depends(get_principal)):
     rows = (await session.execute(select(ApiKey).where(ApiKey.org_id == p.org.id)
         .order_by(ApiKey.created_at.desc()))).scalars().all()
     return [{"id": k.id, "name": k.name, "scopes": k.scopes or [], "prefix": k.prefix,
-             "created_at": iso(k.created_at), "last_used_at": iso(k.last_used_at)} for k in rows]
+             "created_at": iso(k.created_at), "last_used_at": iso(k.last_used_at),
+             "expires_at": iso(k.expires_at), "revoked": k.revoked_at is not None} for k in rows]
 
 @router.post("/api-keys", status_code=201)
 async def create_api_key(body: ApiKeyIn, session: AsyncSession = Depends(get_session), p: Principal = Depends(get_principal)):
@@ -413,12 +423,14 @@ async def create_api_key(body: ApiKeyIn, session: AsyncSession = Depends(get_ses
     if not scopes or not set(scopes) <= {"ingest", "read", "write"}:
         raise ApiError(422, "scopes must be a non-empty subset of ingest|read|write", "validation_error")
     plain, prefix, key_hash = new_api_key()
-    key = ApiKey(org_id=p.org.id, name=body.name, scopes=scopes, prefix=prefix, key_hash=key_hash)
+    key = ApiKey(org_id=p.org.id, name=body.name, scopes=scopes, prefix=prefix, key_hash=key_hash,
+                 expires_at=utcnow() + timedelta(days=body.expires_in_days) if body.expires_in_days else None)
     session.add(key); await session.flush()
     audit(session, p.org.id, p.actor, "api_key.created", "api_key", key.id, f"{body.name} {scopes}")
     await session.commit()
     return {"id": key.id, "name": key.name, "scopes": scopes, "prefix": prefix,
-            "key": plain, "created_at": iso(key.created_at)}
+            "key": plain, "created_at": iso(key.created_at), "expires_at": iso(key.expires_at),
+            "note": "Shown once; store it in a secret manager."}
 
 @router.delete("/api-keys/{key_id}")
 async def delete_api_key(key_id: str, confirm: bool = Query(default=False),
@@ -430,9 +442,9 @@ async def delete_api_key(key_id: str, confirm: bool = Query(default=False),
         ApiKey.id == key_id, ApiKey.org_id == p.org.id))).scalars().first()
     if key is None:
         raise ApiError(404, "API key not found", "not_found")
-    audit(session, p.org.id, p.actor, "api_key.deleted", "api_key", key.id, key.name)
-    await session.delete(key); await session.commit()
-    return {"deleted": True, "id": key_id}
+    audit(session, p.org.id, p.actor, "api_key.revoked", "api_key", key.id, key.name)
+    key.revoked_at = utcnow(); await session.commit()
+    return {"deleted": True, "revoked": True, "id": key_id}
 
 @router.get("/audit")
 async def list_audit(entity_type: str | None = None, limit: int = Query(default=100, le=500),
@@ -442,3 +454,20 @@ async def list_audit(entity_type: str | None = None, limit: int = Query(default=
         q = q.where(AuditLog.entity_type == entity_type)
     rows = (await session.execute(q.order_by(AuditLog.created_at.desc()).limit(limit))).scalars().all()
     return [audit_out(a) for a in rows]
+
+
+@router.get("/audit/verify")
+async def verify_audit_chain(session: AsyncSession = Depends(get_session), p: Principal = Depends(get_principal)):
+    from app.models import audit_entry_hash
+    rows = (await session.execute(select(AuditLog).where(
+        AuditLog.org_id == p.org.id, AuditLog.chain_seq.is_not(None))
+        .order_by(AuditLog.chain_seq))).scalars().all()
+    prev, valid, broken_at = "0" * 64, True, None
+    for row in rows:
+        expect = audit_entry_hash(prev, row.org_id, row.actor_email, row.action,
+                                  row.entity_type, row.entity_id, row.detail, row.created_at)
+        if row.prev_hash != prev or row.entry_hash != expect:
+            valid, broken_at = False, row.chain_seq
+            break
+        prev = row.entry_hash
+    return {"valid": valid, "entries": len(rows), "broken_at_seq": broken_at, "head_hash": prev}

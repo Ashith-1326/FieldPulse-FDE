@@ -1,14 +1,15 @@
 """Runbooks, deployments (approval checkpoints), incidents, bundles."""
 from __future__ import annotations
 import hashlib, json
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Header
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.db import get_session
 from app.deps import Principal, get_principal, require_approve, require_write
-from app.helpers import (ApiError, audit, deployment_out, incident_out, iso, new_incident,
+from app.helpers import (StrictModel, ApiError, audit, deployment_out, idempotent_replay,
+                         idempotent_store, incident_out, iso, new_incident,
                          runbook_out, sweep_org)
 from app.models import (Bundle, Deployment, DeploymentTransition, Environment, Incident,
                         Runbook, User, utcnow)
@@ -16,18 +17,18 @@ from app.security import sign_bytes, verify_signature
 
 router = APIRouter(tags=["deployments"])
 
-class StepIn(BaseModel):
+class StepIn(StrictModel):
     order: int; title: str; kind: str = "check"; command: str | None = None
-class RunbookIn(BaseModel):
+class RunbookIn(StrictModel):
     name: str = Field(min_length=1); description: str = ""; steps: list[StepIn] = []
-class DeploymentIn(BaseModel):
+class DeploymentIn(StrictModel):
     environment_id: str; runbook_id: str | None = None; to_version: str = Field(min_length=1)
-class CheckpointIn(BaseModel):
+class CheckpointIn(StrictModel):
     confirm: bool = False; reason: str | None = None
-class IncidentIn(BaseModel):
+class IncidentIn(StrictModel):
     environment_id: str | None = None; severity: str = "sev3"
     title: str = Field(min_length=1); detail: str = ""
-class IncidentPatch(BaseModel):
+class IncidentPatch(StrictModel):
     status: str | None = None; assignee_id: str | None = None
 
 @router.get("/runbooks")
@@ -132,8 +133,13 @@ TRANSITIONS = {"verify": ({"DRAFT"}, "VERIFYING"), "promote": ({"VERIFYING"}, "P
                "rollback": ({"PROMOTED", "VERIFYING"}, "ROLLED_BACK"),
                "audit": ({"PROMOTED", "ROLLED_BACK"}, "AUDITED")}
 
-async def _checkpoint(dep_id: str, action: str, body: CheckpointIn, session, p) -> dict:
+async def _checkpoint(dep_id: str, action: str, body: CheckpointIn, session, p,
+                      idempotency_key: str | None = None) -> dict:
     require_approve(p)
+    route = f"deployment:{dep_id}:{action}"
+    replay = await idempotent_replay(session, p.org.id, route, idempotency_key)
+    if replay is not None:
+        return replay
     if not body.confirm:
         raise ApiError(400, "Approval checkpoint: confirm=true required", "confirmation_required")
     if p.role != "owner" and not (body.reason or "").strip():
@@ -159,21 +165,23 @@ async def _checkpoint(dep_id: str, action: str, body: CheckpointIn, session, p) 
                                      actor=p.actor, reason=body.reason or ""))
     audit(session, p.org.id, p.actor, f"deployment.{action}", "deployment", dep.id,
           f"{previous} -> {target}: {body.reason or ''}")
+    out = await deployment_out(session, dep)
+    await idempotent_store(session, p.org.id, route, idempotency_key, out)
     await session.commit()
-    return await deployment_out(session, dep)
+    return out
 
 @router.post("/deployments/{dep_id}/verify")
-async def verify(dep_id: str, body: CheckpointIn, session: AsyncSession = Depends(get_session), p: Principal = Depends(get_principal)):
-    return await _checkpoint(dep_id, "verify", body, session, p)
+async def verify(dep_id: str, body: CheckpointIn, session: AsyncSession = Depends(get_session), p: Principal = Depends(get_principal), idempotency_key: str | None = Header(default=None)):
+    return await _checkpoint(dep_id, "verify", body, session, p, idempotency_key)
 @router.post("/deployments/{dep_id}/promote")
-async def promote(dep_id: str, body: CheckpointIn, session: AsyncSession = Depends(get_session), p: Principal = Depends(get_principal)):
-    return await _checkpoint(dep_id, "promote", body, session, p)
+async def promote(dep_id: str, body: CheckpointIn, session: AsyncSession = Depends(get_session), p: Principal = Depends(get_principal), idempotency_key: str | None = Header(default=None)):
+    return await _checkpoint(dep_id, "promote", body, session, p, idempotency_key)
 @router.post("/deployments/{dep_id}/rollback")
-async def rollback(dep_id: str, body: CheckpointIn, session: AsyncSession = Depends(get_session), p: Principal = Depends(get_principal)):
-    return await _checkpoint(dep_id, "rollback", body, session, p)
+async def rollback(dep_id: str, body: CheckpointIn, session: AsyncSession = Depends(get_session), p: Principal = Depends(get_principal), idempotency_key: str | None = Header(default=None)):
+    return await _checkpoint(dep_id, "rollback", body, session, p, idempotency_key)
 @router.post("/deployments/{dep_id}/audit")
-async def audit_deployment(dep_id: str, body: CheckpointIn, session: AsyncSession = Depends(get_session), p: Principal = Depends(get_principal)):
-    return await _checkpoint(dep_id, "audit", body, session, p)
+async def audit_deployment(dep_id: str, body: CheckpointIn, session: AsyncSession = Depends(get_session), p: Principal = Depends(get_principal), idempotency_key: str | None = Header(default=None)):
+    return await _checkpoint(dep_id, "audit", body, session, p, idempotency_key)
 
 # ---- Incidents ----
 @router.get("/incidents")
@@ -230,8 +238,10 @@ async def patch_incident(incident_id: str, body: IncidentPatch,
         if body.status == "resolved":
             inc.resolved_at = utcnow()
     if body.assignee_id is not None:
-        user = await session.get(User, body.assignee_id)
-        if user is None:
+        from app.models import Membership
+        member = (await session.execute(select(Membership).where(
+            Membership.org_id == p.org.id, Membership.user_id == body.assignee_id))).scalars().first()
+        if member is None:
             raise ApiError(404, "Assignee not found", "not_found")
         inc.assignee_id = body.assignee_id
     audit(session, p.org.id, p.actor, "incident.updated", "incident", inc.id,

@@ -19,8 +19,14 @@ def upgrade() -> None:
         ("igst_paise", sa.Integer(), "0"), ("provider", sa.String(32), "'razorpay'")]:
         op.add_column("invoices", sa.Column(col, typ, nullable=False, server_default=default))
     op.add_column("invoices", sa.Column("gstin", sa.String(15), nullable=True))
-    op.add_column("invoices", sa.Column("provider_order_id", sa.String(200), nullable=True, unique=True))
-    op.add_column("invoices", sa.Column("provider_payment_id", sa.String(200), nullable=True, unique=True))
+    if op.get_bind().dialect.name == "sqlite":  # SQLite cannot ADD a UNIQUE column
+        op.add_column("invoices", sa.Column("provider_order_id", sa.String(200), nullable=True))
+        op.add_column("invoices", sa.Column("provider_payment_id", sa.String(200), nullable=True))
+        op.create_index("uq_invoices_provider_order", "invoices", ["provider_order_id"], unique=True)
+        op.create_index("uq_invoices_provider_payment", "invoices", ["provider_payment_id"], unique=True)
+    else:
+        op.add_column("invoices", sa.Column("provider_order_id", sa.String(200), nullable=True, unique=True))
+        op.add_column("invoices", sa.Column("provider_payment_id", sa.String(200), nullable=True, unique=True))
     op.create_table("payment_events",
         sa.Column("id", sa.String(200), primary_key=True),
         sa.Column("provider", sa.String(32), nullable=False),

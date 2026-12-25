@@ -10,6 +10,7 @@ from app.helpers import audit, new_incident
 from app.models import (Deployment, DeploymentTransition, Environment, Incident, Invoice,
                         Membership, Org, Runbook, Subscription, TelemetryEvent, User, utcnow)
 from app.routers.deployments import compute_diff
+from app.crypto import encrypt_secret
 from app.security import hash_password
 
 log = logging.getLogger("fieldpulse.seed")
@@ -55,7 +56,7 @@ async def seed() -> None:
         for name, client, kind, ctype, endpoint, current, desired, status, sla, _lat, _err in env_specs:
             env = Environment(org_id=org.id, name=name, client_name=client, kind=kind,
                               connector_type=ctype, connector_endpoint=endpoint,
-                              connector_secret="sandbox-connector-secret", current_version=current,
+                              connector_secret=encrypt_secret("sandbox-connector-secret"), current_version=current,
                               desired_version=desired, status=status, sla_target_pct=sla,
                               last_heartbeat_at=now - timedelta(minutes=2))
             session.add(env); envs.append(env)

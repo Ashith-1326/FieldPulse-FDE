@@ -44,6 +44,17 @@ services:
         sync: false
       - key: INGEST_SIGNING_SECRET
         sync: false
+      # base64 of 32 random bytes: openssl rand -base64 32 (paste in Render only)
+      - key: CONNECTOR_ENCRYPTION_KEY
+        sync: false
+      - key: APP_URL
+        value: https://fieldpulse-web.onrender.com
+      - key: ENVIRONMENT
+        value: production
+      - key: COOKIE_SECURE
+        value: "true"
+      - key: TRUST_PROXY
+        value: "true"
   - type: web
     name: fieldpulse-web
     runtime: docker
@@ -54,4 +65,6 @@ services:
     healthCheckPath: /login
     envVars:
       - key: NEXT_PUBLIC_API_URL
+        value: https://fieldpulse-api.onrender.com
+      - key: API_INTERNAL_URL
         value: https://fieldpulse-api.onrender.com

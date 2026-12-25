@@ -1,8 +1,8 @@
 export type Role = "owner" | "fde" | "client_admin" | "viewer";
 export interface User { id: string; email: string; [k: string]: unknown }
 export interface Org { id: string; name: string; slug?: string; sandbox?: boolean; plan?: string; [k: string]: unknown }
-export interface AuthResponse { access_token: string; refresh_token: string; user: User; org: Org }
-export interface Me { user: User; org: Org; role: Role }
+export interface AuthResponse { user: User; org: Org; role: Role; mfa_enabled?: boolean; mfa_required?: boolean; mfa_token?: string }
+export interface Me { user: User; org: Org; role: Role; mfa_enabled?: boolean }
 export type EnvStatus = "healthy" | "degraded" | "down" | "unknown";
 export interface Environment {
   id: string; name: string; client_name: string; kind: "staging" | "production";
@@ -43,6 +43,6 @@ export interface Plan { key: "starter" | "growth" | "enterprise"; name: string; 
 export interface Invoice { id: string; number: string; amount_paise: number; currency: string; subtotal_paise: number; gst_paise: number; cgst_paise: number; sgst_paise: number; igst_paise: number; gstin?: string | null; provider?: string; status: "paid" | "open" | "void"; period_start: string; period_end: string; sandbox: boolean; hosted_url?: string }
 export interface Billing { plan: Plan | string; subscription: { status: string; current_period_end: string | null; stripe_customer_id?: string }; usage: Usage & Record<string, unknown>; plans: Plan[]; invoices: Invoice[]; billing_configured: boolean; provider?: string; currency?: string; gst_rate_pct?: number; razorpay_configured?: boolean; razorpay_key_id?: string | null; stripe_configured?: boolean; profile?: { gstin: string | null; billing_state_code: string | null; phone: string | null } }
 export interface Member { user_id: string; email: string; role: Role; created_at: string }
-export interface ApiKey { id: string; name: string; scopes: string[]; prefix: string; created_at: string; last_used_at: string | null }
+export interface ApiKey { id: string; name: string; scopes: string[]; prefix: string; created_at: string; last_used_at: string | null; expires_at?: string | null; revoked?: boolean }
 export interface AuditLog { id: string; actor_email: string; action: string; entity_type: string; entity_id: string; detail: string | Record<string, unknown> | null; created_at: string }
 export interface Bundle { id: string; deployment_id: string; sha256: string; signature: string; public_key: string; created_at: string; manifest: Record<string, unknown> }

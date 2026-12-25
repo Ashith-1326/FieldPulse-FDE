@@ -10,10 +10,40 @@ from app.db import SessionLocal
 from app.helpers import ApiError
 from app.routers import admin, auth, core, deployments
 
+import re as _re
+class _RedactFilter(logging.Filter):
+    _patterns = [_re.compile(r"(fp_[A-Za-z0-9_\-]{8,})"),
+                 _re.compile(r"(?i)(password|secret|token|api[_-]?key|authorization)(\s*[:=]\s*)\S+"),
+                 _re.compile(r"eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{5,}"),
+                 _re.compile(r"rzp_(test|live)_[A-Za-z0-9]+")]
+    def filter(self, record):
+        msg = record.getMessage()
+        for pat in self._patterns:
+            msg = pat.sub(lambda m: (m.group(1) + m.group(2) + "[redacted]") if m.lastindex and m.lastindex >= 2 else "[redacted]", msg)
+        record.msg, record.args = msg, ()
+        return True
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+for _h in logging.getLogger().handlers:
+    _h.addFilter(_RedactFilter())
 app = FastAPI(title="FieldPulse FDE API", version=settings.version)
 app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origins,
-                   allow_credentials=True, allow_methods=["*"], allow_headers=["*"])
+                   allow_credentials=True,
+                   allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+                   allow_headers=["Authorization", "Content-Type", "X-API-Key", "X-Signature",
+                                  "X-Timestamp", "X-FieldPulse-Client", "Idempotency-Key"])
+
+@app.middleware("http")
+async def security_headers(request: Request, call_next):
+    resp = await call_next(request)
+    resp.headers.setdefault("Content-Security-Policy",
+        "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+    resp.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+    resp.headers.setdefault("X-Frame-Options", "DENY")
+    resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+    resp.headers.setdefault("Referrer-Policy", "no-referrer")
+    resp.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=(self)")
+    resp.headers.setdefault("Cache-Control", "no-store")
+    return resp
 
 @app.exception_handler(ApiError)
 async def api_error_handler(_: Request, exc: ApiError):

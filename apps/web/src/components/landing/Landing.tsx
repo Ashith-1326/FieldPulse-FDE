@@ -6,7 +6,7 @@ import {
   AnimatePresence, motion, useMotionValue, useReducedMotion, useScroll,
   useSpring, useTransform,
 } from "framer-motion";
-import { tokens } from "@/lib/api";
+
 
 const GlobeCanvas = dynamic(() => import("./GlobeCanvas"), {
   ssr: false,
@@ -152,8 +152,9 @@ export default function Landing() {
   const sTiltX = useSpring(tiltX, { stiffness: 160, damping: 20 });
   const sTiltY = useSpring(tiltY, { stiffness: 160, damping: 20 });
 
-  const enter = () => {
-    const dest = tokens.get() ? "/app" : "/login";
+  const enter = async () => {
+    let dest = "/login";
+    try { const r = await fetch("/api/v1/auth/me", { credentials: "include" }); if (r.ok) dest = "/app"; } catch { /* signed out */ }
     if (reduce) { router.push(dest); return; }
     setLeaving(true);
     setTimeout(() => router.push(dest), 320);

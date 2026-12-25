@@ -1,15 +1,24 @@
-"""Auth dependencies: JWT (org+role) or X-API-Key fp_... (org+scopes). Org isolation enforced here + per-query."""
+"""Auth dependencies: HttpOnly cookie session (browser), Bearer access token
+(non-browser clients), or X-API-Key fp_... (machine ingest, scoped/expiring/
+revocable). Org isolation enforced here + per-query tenant predicates; on
+Postgres the org is also bound to the transaction for RLS (app.org_id).
+Cookie-authenticated mutations require the custom X-FieldPulse-Client header
+(CSRF defense in depth alongside SameSite=Strict)."""
 from __future__ import annotations
 import hmac
 from dataclasses import dataclass, field
+from datetime import timezone
 from fastapi import Depends, Header, Request
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 import jwt as pyjwt
 from app.db import get_session
 from app.helpers import APPROVE_ROLES, WRITE_ROLES, ApiError
-from app.models import ApiKey, Membership, Org, User, utcnow
+from app.models import ApiKey, Membership, Org, User, UserSession, utcnow
 from app.security import decode_token, parse_api_key_prefix, sha256_hex
+
+ACCESS_COOKIE = "fp_access"
+REFRESH_COOKIE = "fp_refresh"
 
 @dataclass
 class Principal:
@@ -18,13 +27,18 @@ class Principal:
     role: str = "viewer"
     scopes: list[str] = field(default_factory=list)
     via_api_key: bool = False
+    session_id: str = ""
     @property
     def actor(self) -> str:
         return self.user.email if self.user else "api-key"
 
+async def _bind_rls(session: AsyncSession, org_id: str) -> None:
+    if session.bind is not None and session.bind.dialect.name == "postgresql":
+        await session.execute(text("SELECT set_config('app.org_id', :org, true)"), {"org": org_id})
+
 async def get_principal(request: Request, session: AsyncSession = Depends(get_session),
                         authorization: str | None = Header(default=None),
-                        x_api_key: str | None = Header(default=None)) -> Principal:
+                        x_api_key: str | None = Header(default=None)):
     if x_api_key:
         prefix = parse_api_key_prefix(x_api_key)
         if not prefix:
@@ -32,18 +46,35 @@ async def get_principal(request: Request, session: AsyncSession = Depends(get_se
         key = (await session.execute(select(ApiKey).where(ApiKey.prefix == prefix))).scalars().first()
         if key is None or not hmac.compare_digest(key.key_hash, sha256_hex(x_api_key)):
             raise ApiError(401, "Invalid API key", "invalid_api_key")
+        now = utcnow()
+        exp = key.expires_at.replace(tzinfo=timezone.utc) if key.expires_at and key.expires_at.tzinfo is None else key.expires_at
+        if key.revoked_at is not None or (exp is not None and exp <= now):
+            raise ApiError(401, "API key revoked or expired", "invalid_api_key")
         org = await session.get(Org, key.org_id)
         if org is None:
             raise ApiError(401, "Invalid API key", "invalid_api_key")
-        key.last_used_at = utcnow()
+        key.last_used_at = now
         await session.commit()
-        # API keys act with fde-equivalent role bounded by scopes (checked per endpoint)
+        await _bind_rls(session, org.id)
         return Principal(org=org, role="fde", scopes=list(key.scopes or []), via_api_key=True)
+    token, via_cookie = None, False
     if authorization and authorization.lower().startswith("bearer "):
+        token = authorization[7:].strip()
+    elif request.cookies.get(ACCESS_COOKIE):
+        token, via_cookie = request.cookies[ACCESS_COOKIE], True
+    if token:
+        if via_cookie and request.method not in ("GET", "HEAD", "OPTIONS"):
+            if request.headers.get("x-fieldpulse-client") != "web":
+                raise ApiError(403, "Missing client header", "csrf_check_failed")
         try:
-            claims = decode_token(authorization[7:].strip(), "access")
+            claims = decode_token(token, "access")
         except pyjwt.PyJWTError:
             raise ApiError(401, "Invalid or expired token", "invalid_token")
+        sid = claims.get("sid") or ""
+        if sid:
+            sess = await session.get(UserSession, sid)
+            if sess is None or sess.revoked_at is not None:
+                raise ApiError(401, "Session revoked", "session_revoked")
         user = await session.get(User, claims.get("sub", ""))
         org = await session.get(Org, claims.get("org_id", ""))
         if user is None or org is None:
@@ -52,7 +83,8 @@ async def get_principal(request: Request, session: AsyncSession = Depends(get_se
             Membership.org_id == org.id, Membership.user_id == user.id))).scalars().first()
         if membership is None:
             raise ApiError(403, "Not a member of this organization", "forbidden")
-        return Principal(org=org, user=user, role=membership.role)
+        await _bind_rls(session, org.id)
+        return Principal(org=org, user=user, role=membership.role, session_id=sid)
     raise ApiError(401, "Authentication required", "unauthenticated")
 
 def require_write(p: Principal) -> None:

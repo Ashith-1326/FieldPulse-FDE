@@ -2,7 +2,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState, type FormEvent } from "react";
-import { errMsg, post, tokens } from "@/lib/api";
+import { errMsg, post } from "@/lib/api";
 import { useAuth } from "@/lib/auth-store";
 import type { AuthResponse } from "@/lib/types";
 import { Badge, Btn, Field, inputCls } from "./ui";
@@ -15,14 +15,18 @@ export default function AuthForm({ mode }: { mode: "login" | "register" }) {
   const [orgName, setOrgName] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [mfaToken, setMfaToken] = useState<string | null>(null);
+  const [mfaCode, setMfaCode] = useState("");
   const submit = async (e: FormEvent) => {
     e.preventDefault(); setBusy(true); setError(null);
     try {
-      const res = mode === "login"
-        ? await post<AuthResponse>("/auth/login", { email, password }, false)
-        : await post<AuthResponse>("/auth/register", { email, password, org_name: orgName }, false);
-      tokens.set(res.access_token, res.refresh_token);
-      setAuth(res.user, res.org);
+      const res = mfaToken
+        ? await post<AuthResponse>("/auth/mfa/challenge", { mfa_token: mfaToken, code: mfaCode })
+        : mode === "login"
+          ? await post<AuthResponse>("/auth/login", { email, password })
+          : await post<AuthResponse>("/auth/register", { email, password, org_name: orgName });
+      if (res.mfa_required && res.mfa_token) { setMfaToken(res.mfa_token); setBusy(false); return; }
+      setAuth(res.user, res.org, res.role);
       router.replace("/app");
     } catch (err) { setError(errMsg(err)); setBusy(false); }
   };
@@ -43,9 +47,12 @@ export default function AuthForm({ mode }: { mode: "login" | "register" }) {
             <input className={inputCls} type="email" value={email} onChange={(e) => setEmail(e.target.value)} required autoComplete="email" /></Field>
           <Field label="Password">
             <input className={inputCls} type="password" value={password} onChange={(e) => setPassword(e.target.value)} required
-              autoComplete={mode === "login" ? "current-password" : "new-password"} minLength={8} /></Field>
+              autoComplete={mode === "login" ? "current-password" : "new-password"} minLength={mode === "register" ? 10 : undefined} /></Field>
+          {mfaToken && <Field label="Authenticator or recovery code">
+            <input className={inputCls} value={mfaCode} onChange={(e) => setMfaCode(e.target.value)}
+              required autoComplete="one-time-code" inputMode="numeric" placeholder="123456" autoFocus /></Field>}
           {error && <p role="alert" className="rounded-lg bg-rose/5 px-3 py-2 text-[13px] text-rose">{error}</p>}
-          <Btn type="submit" disabled={busy} className="w-full py-2">{busy ? "Working…" : mode === "login" ? "Sign in" : "Create workspace"}</Btn>
+          <Btn type="submit" disabled={busy} className="w-full py-2">{busy ? "Working…" : mfaToken ? "Verify code" : mode === "login" ? "Sign in" : "Create workspace"}</Btn>
         </form>
         {mode === "login" && <div className="mt-4 rounded-xl border border-line bg-canvas px-4 py-3">
           <div className="flex items-center justify-between gap-2">

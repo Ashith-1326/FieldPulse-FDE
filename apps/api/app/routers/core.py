@@ -7,9 +7,12 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import settings
+from app.crypto import encrypt_secret
+from app.sanitize import sanitize_untrusted
+from app.ssrf import validate_url
 from app.db import get_session
 from app.deps import Principal, get_principal, require_approve, require_scope, require_write
-from app.helpers import (PLAN_MAP, ApiError, audit, deployment_out, env_out, env_sla,
+from app.helpers import (StrictModel, PLAN_MAP, ApiError, audit, deployment_out, env_out, env_sla,
                          incident_out, new_incident, telemetry_out, telemetry_series, usage_out)
 from app.models import Deployment, Environment, Incident, TelemetryEvent, utcnow
 
@@ -55,11 +58,11 @@ async def overview(session: AsyncSession = Depends(get_session), p: Principal = 
         "sandbox": p.org.sandbox,
     }
 
-class EnvIn(BaseModel):
+class EnvIn(StrictModel):
     name: str = Field(min_length=1); client_name: str = ""
     kind: str = "staging"; connector_type: str = "https"; connector_endpoint: str = ""
     connector_secret: str | None = None; sla_target_pct: float = 99.9; current_version: str = ""
-class EnvPatch(BaseModel):
+class EnvPatch(StrictModel):
     name: str | None = None; desired_version: str | None = None
     sla_target_pct: float | None = None; connector_endpoint: str | None = None
 
@@ -72,6 +75,7 @@ async def list_envs(session: AsyncSession = Depends(get_session), p: Principal =
 @router.post("/environments", status_code=201)
 async def create_env(body: EnvIn, session: AsyncSession = Depends(get_session), p: Principal = Depends(get_principal)):
     require_write(p)
+    validate_url(body.connector_endpoint, resolve=False)  # DNS re-checked before any outbound fetch (ssrf.validate_url default)
     if body.kind not in ("staging", "production"):
         raise ApiError(422, "kind must be staging|production", "validation_error")
     usage = await usage_out(session, p.org)
@@ -79,7 +83,7 @@ async def create_env(body: EnvIn, session: AsyncSession = Depends(get_session), 
         raise ApiError(402, f"Plan limit: {usage['environment_quota']} environments on {p.org.plan}", "plan_limit")
     env = Environment(org_id=p.org.id, name=body.name, client_name=body.client_name, kind=body.kind,
                       connector_type=body.connector_type, connector_endpoint=body.connector_endpoint,
-                      connector_secret=body.connector_secret or "", current_version=body.current_version,
+                      connector_secret=encrypt_secret(body.connector_secret or ""), current_version=body.current_version,
                       desired_version=body.current_version, sla_target_pct=body.sla_target_pct, status="unknown")
     session.add(env); await session.flush()
     audit(session, p.org.id, p.actor, "environment.created", "environment", env.id, env.name)
@@ -101,6 +105,8 @@ async def get_env(env_id: str, session: AsyncSession = Depends(get_session), p: 
 async def patch_env(env_id: str, body: EnvPatch, session: AsyncSession = Depends(get_session), p: Principal = Depends(get_principal)):
     require_write(p)
     env = await _env_or_404(session, p.org.id, env_id)
+    if body.connector_endpoint:
+        validate_url(body.connector_endpoint, resolve=False)  # DNS re-checked before any outbound fetch (ssrf.validate_url default)
     for field_name, value in body.model_dump(exclude_unset=True).items():
         if value is not None:
             setattr(env, field_name, value)
@@ -119,10 +125,23 @@ async def delete_env(env_id: str, confirm: bool = Query(default=False),
     await session.delete(env); await session.commit()
     return {"deleted": True, "id": env_id}
 
-def _verify_ingest_signature(raw: bytes, signature: str | None) -> None:
+def _verify_ingest_signature(raw: bytes, signature: str | None, timestamp: str | None = None) -> None:
+    """HMAC over "<timestamp>.<body>" with 5-minute replay window when a signing
+    secret is configured. Legacy body-only signatures are rejected once a
+    timestamp header is present; without secret, API-key auth still applies."""
     if not settings.ingest_signing_secret:
         return
-    expected = hmac.new(settings.ingest_signing_secret.encode(), raw, hashlib.sha256).hexdigest()
+    if not timestamp:
+        raise ApiError(401, "X-Timestamp header required", "invalid_signature")
+    try:
+        ts = int(timestamp)
+    except ValueError:
+        raise ApiError(401, "Invalid X-Timestamp", "invalid_signature")
+    import time as _time
+    if abs(int(_time.time()) - ts) > 300:
+        raise ApiError(401, "Stale X-Timestamp (replay window exceeded)", "invalid_signature")
+    expected = hmac.new(settings.ingest_signing_secret.encode(),
+                        f"{ts}.".encode() + raw, hashlib.sha256).hexdigest()
     if not signature or not hmac.compare_digest(expected, signature.strip().lower()):
         raise ApiError(401, "Invalid X-Signature", "invalid_signature")
 
@@ -131,7 +150,7 @@ async def ingest_telemetry(request: Request, session: AsyncSession = Depends(get
                            p: Principal = Depends(get_principal)):
     require_scope(p, "ingest")
     raw = await request.body()
-    _verify_ingest_signature(raw, request.headers.get("x-signature"))
+    _verify_ingest_signature(raw, request.headers.get("x-signature"), request.headers.get("x-timestamp"))
     try:
         body = json.loads(raw or b"{}")
     except json.JSONDecodeError:
@@ -150,7 +169,7 @@ async def ingest_telemetry(request: Request, session: AsyncSession = Depends(get
     is_error = bool(body.get("error", kind == "error"))
     event = TelemetryEvent(org_id=p.org.id, environment_id=env.id, event_id=event_id, kind=kind,
                            latency_ms=body.get("latency_ms"), error=is_error,
-                           message=str(body.get("message", ""))[:2000])
+                           message=sanitize_untrusted(body.get("message", ""), 2000))
     session.add(event)
     env.last_heartbeat_at = utcnow()
     if body.get("version") and kind == "deploy":
@@ -173,7 +192,7 @@ async def ingest_telemetry(request: Request, session: AsyncSession = Depends(get
             Incident.status.in_(("open", "acknowledged"))))).scalars().first()
         if open_inc is None:
             session.add(new_incident(p.org.id, env.id, "sev2" if env.status == "down" else "sev3",
-                                     "api", title, str(body.get("message", ""))[:2000]))
+                                     "api", title, sanitize_untrusted(body.get("message", ""), 2000)))
             incident_created = True
     await session.commit()
     return {"accepted": True, "duplicate": False, "environment_status": env.status,
@@ -184,7 +203,7 @@ async def ingest_webhook(request: Request, session: AsyncSession = Depends(get_s
                          p: Principal = Depends(get_principal)):
     require_scope(p, "ingest")
     raw = await request.body()
-    _verify_ingest_signature(raw, request.headers.get("x-signature"))
+    _verify_ingest_signature(raw, request.headers.get("x-signature"), request.headers.get("x-timestamp"))
     try:
         body = json.loads(raw or b"{}")
     except json.JSONDecodeError:
@@ -204,9 +223,9 @@ async def ingest_webhook(request: Request, session: AsyncSession = Depends(get_s
     if existing:
         return {"accepted": True, "duplicate": True, "incident": await incident_out(session, existing)}
     inc = new_incident(p.org.id, env_id, severity, "webhook", title,
-                       str(body.get("detail", ""))[:4000], external_event_id=event_id)
+                       sanitize_untrusted(body.get("detail", ""), 4000), external_event_id=event_id)
     if body.get("source"):
-        inc.detail = (f"source={body['source']} " + inc.detail).strip()
+        inc.detail = sanitize_untrusted(f"source={body['source']} " + inc.detail, 4000)
     session.add(inc); await session.flush()
     audit(session, p.org.id, p.actor, "incident.created", "incident", inc.id, title)
     await session.commit()

@@ -1,7 +1,8 @@
 from __future__ import annotations
 import uuid
 from datetime import datetime, timezone
-from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, JSON, String, Text, UniqueConstraint
+from sqlalchemy import BigInteger, Boolean, DateTime, Float, ForeignKey, Integer, JSON, String, Text, UniqueConstraint, event, select as sa_select
+from sqlalchemy.orm import Session as SyncSession
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 def uid() -> str:
@@ -29,6 +30,9 @@ class User(Base):
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)
     email: Mapped[str] = mapped_column(String(320), unique=True, index=True)
     password_hash: Mapped[str] = mapped_column(String(500))
+    totp_secret_enc: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    totp_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
+    recovery_code_hashes: Mapped[list] = mapped_column(JSON, default=list)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 class Membership(Base):
@@ -49,7 +53,7 @@ class Environment(Base):
     kind: Mapped[str] = mapped_column(String(32), default="staging")
     connector_type: Mapped[str] = mapped_column(String(100), default="https")
     connector_endpoint: Mapped[str] = mapped_column(String(500), default="")
-    connector_secret: Mapped[str] = mapped_column(String(500), default="")
+    connector_secret: Mapped[str] = mapped_column(String(1000), default="")  # AES-256-GCM v1: envelope
     current_version: Mapped[str] = mapped_column(String(100), default="")
     desired_version: Mapped[str] = mapped_column(String(100), default="")
     status: Mapped[str] = mapped_column(String(32), default="unknown")
@@ -133,6 +137,8 @@ class ApiKey(Base):
     key_hash: Mapped[str] = mapped_column(String(64))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 class AuditLog(Base):
     __tablename__ = "audit_logs"
@@ -143,6 +149,9 @@ class AuditLog(Base):
     entity_type: Mapped[str] = mapped_column(String(100), index=True)
     entity_id: Mapped[str] = mapped_column(String(64), default="")
     detail: Mapped[str] = mapped_column(Text, default="")
+    prev_hash: Mapped[str] = mapped_column(String(64), default="")
+    entry_hash: Mapped[str] = mapped_column(String(64), default="")
+    chain_seq: Mapped[int | None] = mapped_column(BigInteger, nullable=True, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
 
 class Subscription(Base):
@@ -212,3 +221,71 @@ class PaymentEvent(Base):
     type: Mapped[str] = mapped_column(String(200), default="")
     payload: Mapped[dict] = mapped_column(JSON, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class UserSession(Base):
+    """Server-side session: hashed rotating refresh token, revocable, family reuse detection."""
+    __tablename__ = "user_sessions"
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
+    org_id: Mapped[str] = mapped_column(ForeignKey("orgs.id"), index=True)
+    family_id: Mapped[str] = mapped_column(String(32), index=True)
+    refresh_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    replaced_by: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+class LoginAttempt(Base):
+    """Progressive-backoff ledger keyed by sha256(ip|email); no raw email/IP stored."""
+    __tablename__ = "login_attempts"
+    key_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    failures: Mapped[int] = mapped_column(Integer, default=0)
+    locked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+class IdempotencyRecord(Base):
+    __tablename__ = "idempotency_records"
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)  # sha256(org|route|key)
+    org_id: Mapped[str] = mapped_column(ForeignKey("orgs.id"), index=True)
+    route: Mapped[str] = mapped_column(String(200))
+    status_code: Mapped[int] = mapped_column(Integer, default=200)
+    response: Mapped[dict] = mapped_column(JSON, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+def audit_entry_hash(prev_hash: str, org_id: str, actor: str, action: str,
+                     entity_type: str, entity_id: str, detail: str, created_at) -> str:
+    import hashlib
+    if created_at is not None and created_at.tzinfo is None:
+        from datetime import timezone as _tz
+        created_at = created_at.replace(tzinfo=_tz.utc)
+    from datetime import timezone as _tz2
+    ts = created_at.astimezone(_tz2.utc).isoformat() if created_at else ""
+    payload = "|".join([prev_hash, org_id, actor, action, entity_type, str(entity_id), detail, ts])
+    return hashlib.sha256(payload.encode()).hexdigest()
+
+@event.listens_for(SyncSession, "before_flush")
+def _chain_audit_logs(session, flush_context, instances):
+    """Hash-chain new audit rows per org at flush (works for sync seed + async API)."""
+    pending = [o for o in session.new if isinstance(o, AuditLog) and not o.entry_hash]
+    if not pending:
+        return
+    conn = session.connection()
+    state: dict[str, tuple[int, str]] = {}
+    for row in pending:
+        if row.org_id not in state:
+            last = conn.execute(
+                sa_select(AuditLog.chain_seq, AuditLog.entry_hash)
+                .where(AuditLog.org_id == row.org_id, AuditLog.chain_seq.is_not(None))
+                .order_by(AuditLog.chain_seq.desc()).limit(1)).first()
+            state[row.org_id] = (last[0], last[1]) if last else (0, "0" * 64)
+        seq, prev = state[row.org_id]
+        if row.created_at is None:
+            row.created_at = utcnow()
+        row.chain_seq = seq + 1
+        row.prev_hash = prev
+        row.entry_hash = audit_entry_hash(prev, row.org_id, row.actor_email, row.action,
+                                          row.entity_type, row.entity_id, row.detail, row.created_at)
+        state[row.org_id] = (row.chain_seq, row.entry_hash)

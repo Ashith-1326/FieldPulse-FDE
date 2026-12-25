@@ -1,0 +1,65 @@
+"""SSRF guard for connector URLs and any outbound fetch target.
+
+Policy: https only (http allowed for localhost in development), no credentials
+in URL, hostname must not be localhost/*.local/metadata names, and every IP the
+hostname resolves to must be globally routable. DNS failure at configuration
+time is tolerated (connector may be provisioned later; some resolvers also
+wildcard-answer) but IP literals are always checked at config time. Any code
+that fetches a connector URL MUST call validate_url(resolve=True) immediately
+before the fetch and
+on every redirect hop via validate_redirect_chain().
+"""
+from __future__ import annotations
+import ipaddress, socket
+from urllib.parse import urlparse
+from app.config import settings
+from app.helpers import ApiError
+
+_BLOCKED_HOSTS = {"localhost", "metadata.google.internal", "metadata", "instance-data"}
+
+def _ip_blocked(ip: str) -> bool:
+    addr = ipaddress.ip_address(ip)
+    return not addr.is_global  # private, loopback, link-local, reserved, multicast, unspecified
+
+def resolve_host(host: str) -> list[str]:
+    infos = socket.getaddrinfo(host, None, proto=socket.IPPROTO_TCP)
+    return sorted({info[4][0] for info in infos})
+
+def validate_url(url: str, *, resolve: bool = True) -> str:
+    url = (url or "").strip()
+    if not url:
+        return url
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").lower()
+    dev_local = (settings.environment != "production" and parsed.scheme == "http"
+                 and host in ("localhost", "127.0.0.1", "::1"))
+    if parsed.scheme not in ("https", "http") or (parsed.scheme == "http" and not dev_local):
+        raise ApiError(422, "Connector URL must use https", "ssrf_blocked")
+    if not host or parsed.username or parsed.password:
+        raise ApiError(422, "Connector URL must have a host and no embedded credentials", "ssrf_blocked")
+    if host in _BLOCKED_HOSTS or host.endswith(".local") or host.endswith(".internal"):
+        if not dev_local:
+            raise ApiError(422, "Connector URL host is not allowed", "ssrf_blocked")
+        return url
+    try:
+        ipaddress.ip_address(host)
+        is_literal = True
+    except ValueError:
+        is_literal = False
+    if is_literal:
+        if _ip_blocked(host) and not dev_local:
+            raise ApiError(422, "Connector URL IP is not publicly routable", "ssrf_blocked")
+        return url
+    if resolve:
+        try:
+            ips = resolve_host(host)
+        except (socket.gaierror, UnicodeError):
+            return url  # unresolved at config time; re-checked before fetch
+        if any(_ip_blocked(ip) for ip in ips):
+            raise ApiError(422, "Connector URL resolves to a non-public IP", "ssrf_blocked")
+    return url
+
+def validate_redirect_chain(urls: list[str]) -> None:
+    """Call before following redirects: every hop must pass the same guard."""
+    for u in urls:
+        validate_url(u, resolve=True)

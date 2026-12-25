@@ -39,6 +39,19 @@ export default function SettingsPage() {
     onError: fail });
   const deleteKey = useMutation({ mutationFn: (id: string) => del(`/api-keys/${id}?confirm=true`),
     onSuccess: () => { setRevokeKey(null); qc.invalidateQueries({ queryKey: ["api-keys"] }); }, onError: fail });
+  const me = useQuery({ queryKey: ["me"], queryFn: () => api<{ mfa_enabled?: boolean }>("/auth/me") });
+  const [mfaSecret, setMfaSecret] = useState<string | null>(null);
+  const [mfaCode, setMfaCode] = useState("");
+  const [recoveryCodes, setRecoveryCodes] = useState<string[] | null>(null);
+  const [disableForm, setDisableForm] = useState({ password: "", code: "" });
+  const enrollMfa = useMutation({ mutationFn: () => post<{ secret: string }>("/auth/mfa/totp/enroll"),
+    onSuccess: (r) => { setError(null); setMfaSecret(r.secret); }, onError: fail });
+  const verifyMfa = useMutation({ mutationFn: () => post<{ recovery_codes: string[] }>("/auth/mfa/totp/verify", { code: mfaCode }),
+    onSuccess: (r) => { setError(null); setRecoveryCodes(r.recovery_codes); setMfaSecret(null); setMfaCode(""); qc.invalidateQueries({ queryKey: ["me"] }); }, onError: fail });
+  const disableMfa = useMutation({ mutationFn: () => post("/auth/mfa/totp/disable", disableForm),
+    onSuccess: () => { setError(null); setDisableForm({ password: "", code: "" }); qc.invalidateQueries({ queryKey: ["me"] }); }, onError: fail });
+  const logoutAll = useMutation({ mutationFn: () => post("/auth/logout-all"),
+    onSuccess: () => { window.location.href = "/login"; }, onError: fail });
   return <div className="space-y-5">
     <div><h2 className="text-lg font-semibold text-ink">Settings</h2>
       <p className="mt-0.5 flex flex-wrap items-center gap-2 text-sm text-muted">
@@ -68,7 +81,7 @@ export default function SettingsPage() {
         onSubmit={(e: FormEvent) => { e.preventDefault(); addMember.mutate(); }}>
         <Field label="New member email"><input className={inputCls} type="email" required value={memberForm.email}
           onChange={(e) => setMemberForm((f) => ({ ...f, email: e.target.value }))} /></Field>
-        <Field label="Temporary password"><input className={inputCls} type="password" required minLength={8} value={memberForm.password}
+        <Field label="Temporary password"><input className={inputCls} type="password" required minLength={10} value={memberForm.password}
           onChange={(e) => setMemberForm((f) => ({ ...f, password: e.target.value }))} autoComplete="new-password" /></Field>
         <Field label="Role"><select className={inputCls} value={memberForm.role}
           onChange={(e) => setMemberForm((f) => ({ ...f, role: e.target.value as Role }))}>
@@ -118,6 +131,40 @@ export default function SettingsPage() {
           {createKey.isPending ? "Creating…" : "Create API key"}</Btn></div>
       </form>}
       {!canApprove(role) && <p className="border-t border-line px-5 py-3 text-xs text-muted">An owner or FDE creates and revokes API keys.</p>}
+    </Card>
+    <Card><CardHead title="Account security"
+      sub="Sessions use HttpOnly cookies with rotating, revocable refresh tokens. Add an authenticator app for MFA." />
+      <div className="space-y-4 p-5">
+        <p className="text-sm text-muted">MFA status: <span className="font-medium text-ink">{me.data?.mfa_enabled ? "enabled" : "not enabled"}</span></p>
+        {recoveryCodes && <div className="rounded-xl border border-amber/30 bg-amber/5 px-4 py-3">
+          <p className="text-sm font-semibold text-ink">Recovery codes — shown once, store offline</p>
+          <p className="mono mt-2 grid grid-cols-2 gap-1 text-xs sm:grid-cols-4">{recoveryCodes.map((c) => <span key={c}>{c}</span>)}</p>
+          <Btn variant="ghost" onClick={() => setRecoveryCodes(null)}>Dismiss</Btn></div>}
+        {!me.data?.mfa_enabled && !mfaSecret &&
+          <Btn onClick={() => enrollMfa.mutate()} disabled={enrollMfa.isPending}>
+            {enrollMfa.isPending ? "Starting…" : "Set up authenticator MFA"}</Btn>}
+        {mfaSecret && <form className="space-y-3" onSubmit={(e: FormEvent) => { e.preventDefault(); verifyMfa.mutate(); }}>
+          <p className="text-sm text-muted">Add this secret to your authenticator app (shown once), then confirm a code:</p>
+          <code className="mono block rounded-lg border border-line bg-canvas px-3 py-2 text-xs break-all">{mfaSecret}</code>
+          <div className="flex flex-wrap items-end gap-3">
+            <Field label="6-digit code"><input className={inputCls} required inputMode="numeric" autoComplete="one-time-code"
+              value={mfaCode} onChange={(e) => setMfaCode(e.target.value)} placeholder="123456" /></Field>
+            <Btn type="submit" disabled={verifyMfa.isPending}>{verifyMfa.isPending ? "Verifying…" : "Enable MFA"}</Btn>
+          </div></form>}
+        {me.data?.mfa_enabled && <form className="flex flex-wrap items-end gap-3"
+          onSubmit={(e: FormEvent) => { e.preventDefault(); disableMfa.mutate(); }}>
+          <Field label="Password"><input className={inputCls} type="password" required autoComplete="current-password"
+            value={disableForm.password} onChange={(e) => setDisableForm((f) => ({ ...f, password: e.target.value }))} /></Field>
+          <Field label="Authenticator code"><input className={inputCls} required inputMode="numeric" autoComplete="one-time-code"
+            value={disableForm.code} onChange={(e) => setDisableForm((f) => ({ ...f, code: e.target.value }))} /></Field>
+          <Btn type="submit" variant="soft" disabled={disableMfa.isPending}>Disable MFA</Btn>
+        </form>}
+        <div className="border-t border-line pt-4">
+          <Btn variant="soft" onClick={() => logoutAll.mutate()} disabled={logoutAll.isPending}>
+            Sign out everywhere</Btn>
+          <p className="mt-1.5 text-xs text-muted">Revokes every session for your account on all devices.</p>
+        </div>
+      </div>
     </Card>
     {removeMember && <ConfirmModal open title="Remove this member?" danger busy={deleteMember.isPending}
       body={`${removeMember.email} will lose access to this workspace immediately.`} actionLabel="Remove member"

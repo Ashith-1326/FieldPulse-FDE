@@ -1,4 +1,4 @@
-"""PBKDF2 passwords, JWT access/refresh, fp_ API keys, Ed25519 bundle signing."""
+"""Argon2id passwords (legacy PBKDF2 verify+rehash), JWT access, fp_ API keys, Ed25519 bundles."""
 from __future__ import annotations
 import base64, hashlib, hmac, logging, secrets
 from datetime import datetime, timedelta, timezone
@@ -9,14 +9,27 @@ from cryptography.hazmat.primitives import serialization
 from app.config import settings
 log = logging.getLogger("fieldpulse.security")
 PBKDF2_ITERATIONS = 600_000
+from argon2 import PasswordHasher
+from argon2.exceptions import InvalidHashError, VerificationError, VerifyMismatchError
+_hasher = PasswordHasher(time_cost=3, memory_cost=65536, parallelism=4)
+COMMON_PASSWORDS = {
+    "password", "password1", "password123", "12345678", "123456789", "1234567890",
+    "qwerty123", "letmein123", "admin123", "welcome123", "iloveyou", "football",
+    "monkey123", "dragon123", "sunshine", "princess", "baseball", "superman",
+    "trustno1", "fieldpulse", "fieldpulse123", "india123", "mumbai123", "delhi123",
+    "changeme", "secret123", "abc12345", "passw0rd", "p@ssw0rd", "demo1234",
+}
 
 def hash_password(password: str) -> str:
-    salt = secrets.token_bytes(16)
-    digest = hashlib.pbkdf2_hmac("sha256", password.encode(), salt, PBKDF2_ITERATIONS)
-    return "pbkdf2_sha256${}${}${}".format(PBKDF2_ITERATIONS, base64.b64encode(salt).decode(), base64.b64encode(digest).decode())
+    return _hasher.hash(password)
 
 def verify_password(password: str, stored: str) -> bool:
-    try:
+    if stored.startswith("$argon2"):
+        try:
+            return _hasher.verify(stored, password)
+        except (VerifyMismatchError, VerificationError, InvalidHashError):
+            return False
+    try:  # legacy PBKDF2 rows, rehashed to Argon2id on next successful login
         scheme, iterations, salt_b64, digest_b64 = stored.split("$", 3)
         if scheme != "pbkdf2_sha256":
             return False
@@ -26,16 +39,49 @@ def verify_password(password: str, stored: str) -> bool:
         return False
     return hmac.compare_digest(actual, expected)
 
-def _token(user_id: str, org_id: str, role: str, kind: str, ttl: timedelta) -> str:
+def password_needs_rehash(stored: str) -> bool:
+    if not stored.startswith("$argon2"):
+        return True
+    try:
+        return _hasher.check_needs_rehash(stored)
+    except InvalidHashError:
+        return True
+
+def password_policy_error(password: str, email: str = "") -> str | None:
+    if len(password) < 10:
+        return "Password must be at least 10 characters"
+    if password.lower() in COMMON_PASSWORDS:
+        return "Password is too common; choose a less predictable one"
+    local = email.split("@")[0].lower()
+    if local and len(local) >= 4 and local in password.lower():
+        return "Password must not contain your email name"
+    return None
+
+async def hibp_breached(password: str) -> bool:
+    """Optional k-anonymity breach check (HIBP_CHECK=1). Only a 5-char SHA-1
+    prefix leaves the server; the password itself never does. Off by default."""
+    if not settings.hibp_check:
+        return False
+    import httpx
+    digest = hashlib.sha1(password.encode()).hexdigest().upper()
+    try:
+        async with httpx.AsyncClient(timeout=3) as client:
+            resp = await client.get(f"https://api.pwnedpasswords.com/range/{digest[:5]}")
+        suffixes = {line.split(":")[0] for line in resp.text.splitlines()}
+        return digest[5:] in suffixes
+    except Exception:
+        return False  # fail open on network error; denylist still applies
+
+def _token(user_id: str, org_id: str, role: str, kind: str, ttl: timedelta, sid: str = "") -> str:
     now = datetime.now(timezone.utc)
     return jwt.encode({"sub": user_id, "org_id": org_id, "role": role, "iat": now,
-                       "exp": now + ttl, "type": kind, "jti": secrets.token_hex(8)},
+                       "exp": now + ttl, "type": kind, "jti": secrets.token_hex(8), "sid": sid},
                       settings.jwt_secret, algorithm="HS256")
 
-def create_access_token(user_id: str, org_id: str, role: str) -> str:
-    return _token(user_id, org_id, role, "access", timedelta(minutes=settings.jwt_access_minutes))
-def create_refresh_token(user_id: str, org_id: str, role: str) -> str:
-    return _token(user_id, org_id, role, "refresh", timedelta(days=settings.jwt_refresh_days))
+def create_access_token(user_id: str, org_id: str, role: str, sid: str = "") -> str:
+    return _token(user_id, org_id, role, "access", timedelta(minutes=settings.jwt_access_minutes), sid)
+def create_mfa_token(user_id: str, org_id: str) -> str:
+    return _token(user_id, org_id, "", "mfa", timedelta(minutes=5))
 def decode_token(token: str, kind: str) -> dict:
     claims = jwt.decode(token, settings.jwt_secret, algorithms=["HS256"])
     if claims.get("type") != kind:

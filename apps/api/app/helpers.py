@@ -4,8 +4,31 @@ from datetime import datetime, timedelta, timezone
 from fastapi import HTTPException
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from app.models import (AuditLog, Deployment, DeploymentTransition, Environment, Incident,
-                        Membership, Org, Runbook, TelemetryEvent, User, utcnow)
+from pydantic import BaseModel, ConfigDict
+from app.models import (AuditLog, Deployment, DeploymentTransition, Environment, IdempotencyRecord,
+                        Incident, Membership, Org, Runbook, TelemetryEvent, User, utcnow)
+
+class StrictModel(BaseModel):
+    """All request bodies: unknown fields rejected, strings trimmed."""
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+async def idempotent_replay(session: AsyncSession, org_id: str, route: str, key: str | None):
+    if not key:
+        return None
+    import hashlib
+    rid = hashlib.sha256(f"{org_id}|{route}|{key}".encode()).hexdigest()
+    rec = await session.get(IdempotencyRecord, rid)
+    return rec.response if rec else None
+
+async def idempotent_store(session: AsyncSession, org_id: str, route: str,
+                           key: str | None, response: dict, status_code: int = 200) -> None:
+    if not key:
+        return
+    import hashlib
+    rid = hashlib.sha256(f"{org_id}|{route}|{key}".encode()).hexdigest()
+    if await session.get(IdempotencyRecord, rid) is None:
+        session.add(IdempotencyRecord(id=rid, org_id=org_id, route=route,
+                                      status_code=status_code, response=response))
 
 GST_RATE_PCT = 18
 PLANS = [
@@ -74,7 +97,7 @@ async def env_out(session: AsyncSession, env: Environment) -> dict:
     uptime, burn = await env_sla(session, env)
     return {"id": env.id, "name": env.name, "client_name": env.client_name, "kind": env.kind,
             "connector_type": env.connector_type, "connector_endpoint": env.connector_endpoint,
-            "connector_secret_masked": ("••••" + env.connector_secret[-4:]) if env.connector_secret else "",
+            "connector_secret_masked": "••••••••" if env.connector_secret else "",
             "current_version": env.current_version, "desired_version": env.desired_version,
             "status": env.status, "last_heartbeat_at": iso(env.last_heartbeat_at),
             "sla_target_pct": env.sla_target_pct, "uptime_pct": uptime, "burn_rate": burn,
@@ -118,6 +141,7 @@ async def incident_out(session: AsyncSession, i: Incident) -> dict:
 def audit_out(a: AuditLog) -> dict:
     return {"id": a.id, "actor_email": a.actor_email, "action": a.action,
             "entity_type": a.entity_type, "entity_id": a.entity_id, "detail": a.detail,
+            "prev_hash": a.prev_hash, "entry_hash": a.entry_hash, "chain_seq": a.chain_seq,
             "created_at": iso(a.created_at)}
 
 async def usage_out(session: AsyncSession, org: Org) -> dict:
@@ -162,8 +186,10 @@ async def telemetry_series(session: AsyncSession, org_id: str,
 
 def new_incident(org_id: str, environment_id: str | None, severity: str, source: str,
                  title: str, detail: str = "", external_event_id: str | None = None) -> Incident:
+    from app.sanitize import sanitize_untrusted
     return Incident(org_id=org_id, environment_id=environment_id, severity=severity, source=source,
-                    title=title, detail=detail, status="open", external_event_id=external_event_id,
+                    title=sanitize_untrusted(title, 500), detail=sanitize_untrusted(detail, 4000),
+                    status="open", external_event_id=external_event_id,
                     sla_deadline_at=utcnow() + timedelta(hours=SEV_SLA_HOURS.get(severity, 24)))
 
 async def sweep_org(session: AsyncSession, org_id: str, actor: str = "system") -> list[Incident]:

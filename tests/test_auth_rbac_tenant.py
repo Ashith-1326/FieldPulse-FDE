@@ -11,7 +11,7 @@ async def test_healthz(client):
 
 async def test_register_login_me(client):
     account = await register(client)
-    assert account.get("refresh_token")
+    assert "refresh_token" not in account  # refresh lives in HttpOnly cookie only
     assert account.get("user", {}).get("email") == account["email"]
     assert account.get("org")
 
@@ -33,6 +33,7 @@ async def test_register_login_me(client):
     )
     assert bad.status_code in (400, 401, 403), bad.text
 
+    client.cookies.clear()  # cookie session from login above
     anon = await client.get(f"{BASE}/auth/me")
     assert anon.status_code in (401, 403), anon.text
 

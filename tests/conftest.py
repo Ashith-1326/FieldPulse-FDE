@@ -25,6 +25,8 @@ os.environ.setdefault("DATABASE_URL", f"sqlite:///{_tmp}/test.db")
 os.environ["DATABASE_URL"] = f"sqlite:///{_tmp}/test.db"
 os.environ["REDIS_URL"] = "memory://"
 os.environ["JWT_SECRET"] = "test-jwt-secret-not-for-production"
+import base64 as _b64
+os.environ["CONNECTOR_ENCRYPTION_KEY"] = _b64.b64encode(b"t" * 32).decode()
 os.environ["CORS_ORIGINS"] = "http://localhost:3000"
 for _k in (
     "RAZORPAY_KEY_ID", "RAZORPAY_KEY_SECRET", "RAZORPAY_WEBHOOK_SECRET",
@@ -161,7 +163,7 @@ async def make_environment(client: AsyncClient, token: str, **over) -> dict:
         "client_name": "Acme Client",
         "kind": "production",
         "connector_type": "https",
-        "connector_endpoint": "https://client.example.com/hook",
+        "connector_endpoint": "https://connector.invalid/hook",  # .invalid: SSRF guard tolerates unresolved at config time
         "sla_target_pct": 99.9,
         "current_version": "1.0.0",
     }
