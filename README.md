@@ -1,5 +1,10 @@
 # FieldPulse FDE
 
+![FieldPulse](docs/cover.svg)
+
+**Live demo:** [https://fieldpulse-web.onrender.com](https://fieldpulse-web.onrender.com) (free tier — first load may take ~50s to wake) · **License:** MIT · ⭐ Star this repo if you find it useful — it genuinely helps.
+
+
 FieldPulse is a multi-tenant console for forward-deployed engineers who ship
 and babysit software inside client environments. It tracks client
 environments, ingests telemetry and alert webhooks, runs deployments through
@@ -196,3 +201,18 @@ real secrets.
 - UPI test flow: Billing → Pay with UPI / Razorpay → checkout → UPI →
   test VPA `success@razorpay` (failure: `failure@razorpay`) → plan activates,
   GST invoice appears. Times display in IST; numbers use en-IN grouping.
+
+
+## Roadmap
+
+- [ ] WebAuthn/passkey sign-in
+- [ ] Real connector integrations
+- [ ] Deployment approval analytics
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). Good first issues are labelled as such.
+
+## License
+
+MIT — see [LICENSE](LICENSE).
