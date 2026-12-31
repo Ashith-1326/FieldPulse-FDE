@@ -85,8 +85,21 @@ def _set_cookies(resp: Response, access: str, refresh_plain: str) -> None:
                     httponly=True, secure=secure, samesite="strict", path="/api/v1/auth")
 
 def _clear_cookies(resp: Response) -> None:
-    resp.delete_cookie(ACCESS_COOKIE, path="/")
-    resp.delete_cookie(REFRESH_COOKIE, path="/api/v1/auth")
+    # Match the attributes the cookies were set with, so deletion is honoured
+    # by strict browsers and never downgrades to an insecure cookie.
+    for name, path in ((ACCESS_COOKIE, "/"), (REFRESH_COOKIE, "/api/v1/auth")):
+        resp.delete_cookie(name, path=path, httponly=True,
+                           secure=settings.secure_cookies, samesite="strict")
+
+def _forbid_sandbox(p: Principal) -> None:
+    # The seeded Sandbox Tenant login is public by design: anyone holding it
+    # must not be able to lock recruiters out (MFA enrolment on the demo
+    # account, logout-all) or mutate shared demo state. Registering a real
+    # org unlocks these flows.
+    if p.org.sandbox:
+        raise ApiError(403, "Not available in the public Sandbox Tenant; "
+                            "register your own organization to use this",
+                       "sandbox_restricted")
 
 async def _issue_session(session: AsyncSession, user: User, org: Org, role: str,
                          family_id: str | None = None) -> tuple[str, str, UserSession]:
@@ -268,6 +281,7 @@ async def logout(request: Request, session: AsyncSession = Depends(get_session))
 async def logout_all(session: AsyncSession = Depends(get_session), p: Principal = Depends(get_principal)):
     if p.user is None:
         raise ApiError(403, "API keys have no sessions", "forbidden")
+    _forbid_sandbox(p)
     await session.execute(update(UserSession).where(
         UserSession.user_id == p.user.id, UserSession.revoked_at.is_(None)).values(revoked_at=utcnow()))
     audit(session, p.org.id, p.actor, "auth.logout_all", "user", p.user.id, "")
@@ -285,6 +299,7 @@ async def me(p: Principal = Depends(get_principal)):
 async def totp_enroll(session: AsyncSession = Depends(get_session), p: Principal = Depends(get_principal)):
     if p.user is None:
         raise ApiError(403, "API keys cannot enroll MFA", "forbidden")
+    _forbid_sandbox(p)
     if p.user.totp_enabled:
         # Re-enrolling must not silently disable MFA on a hijacked session.
         raise ApiError(409, "MFA already enabled; disable it first", "mfa_already_enabled")
@@ -297,12 +312,19 @@ async def totp_enroll(session: AsyncSession = Depends(get_session), p: Principal
             "note": "Shown once. Confirm with a code from your authenticator app."}
 
 @router.post("/auth/mfa/totp/verify")
-async def totp_verify(body: TotpVerifyIn, session: AsyncSession = Depends(get_session),
+async def totp_verify(body: TotpVerifyIn, request: Request,
+                      session: AsyncSession = Depends(get_session),
                       p: Principal = Depends(get_principal)):
     if p.user is None or not p.user.totp_secret_enc:
         raise ApiError(409, "Start MFA enrollment first", "mfa_not_started")
+    _forbid_sandbox(p)
+    # Same progressive backoff as login: a hijacked session must not be able
+    # to brute-force the 6-digit enrollment code.
+    key = await _check_backoff(session, request, p.user.email)
     if not verify_totp(decrypt_secret(p.user.totp_secret_enc), body.code):
+        await _record_failure(session, key)
         raise ApiError(401, "Invalid MFA code", "invalid_mfa")
+    await _clear_failures(session, key)
     codes = new_recovery_codes()
     p.user.totp_enabled = True
     p.user.recovery_code_hashes = [hash_recovery_code(c) for c in codes]
@@ -312,13 +334,18 @@ async def totp_verify(body: TotpVerifyIn, session: AsyncSession = Depends(get_se
             "note": "Recovery codes shown once; store them offline."}
 
 @router.post("/auth/mfa/totp/disable")
-async def totp_disable(body: TotpDisableIn, session: AsyncSession = Depends(get_session),
+async def totp_disable(body: TotpDisableIn, request: Request,
+                       session: AsyncSession = Depends(get_session),
                        p: Principal = Depends(get_principal)):
     if p.user is None:
         raise ApiError(403, "API keys cannot disable MFA", "forbidden")
+    _forbid_sandbox(p)
+    key = await _check_backoff(session, request, p.user.email)
     if not await run_in_threadpool(verify_password, body.password, p.user.password_hash) or not verify_totp(
             decrypt_secret(p.user.totp_secret_enc or ""), body.code):
+        await _record_failure(session, key)
         raise ApiError(401, "Invalid password or MFA code", "invalid_credentials")
+    await _clear_failures(session, key)
     p.user.totp_enabled = False; p.user.totp_secret_enc = None; p.user.recovery_code_hashes = []
     audit(session, p.org.id, p.actor, "auth.mfa_disabled", "user", p.user.id, "")
     await session.commit()

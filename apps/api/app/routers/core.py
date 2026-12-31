@@ -135,6 +135,12 @@ async def patch_env(env_id: str, body: EnvPatch, session: AsyncSession = Depends
 async def delete_env(env_id: str, confirm: bool = Query(default=False),
                      session: AsyncSession = Depends(get_session), p: Principal = Depends(get_principal)):
     require_approve(p)
+    if p.org.sandbox:
+        # Seeded demo environments are shared by every recruiter; deleting
+        # one is not restored by the heartbeat-only seed refresh.
+        raise ApiError(403, "Seeded Sandbox Tenant environments cannot be "
+                            "deleted; register your own organization to use this",
+                       "sandbox_restricted")
     if not confirm:
         raise ApiError(400, "confirm=true required", "confirmation_required")
     env = await _env_or_404(session, p.org.id, env_id)

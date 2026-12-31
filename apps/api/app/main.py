@@ -1,5 +1,5 @@
 from __future__ import annotations
-import asyncio, logging
+import asyncio, logging, time
 from fastapi import FastAPI, HTTPException, Request
 from sqlalchemy.exc import IntegrityError
 from fastapi.exceptions import RequestValidationError
@@ -60,6 +60,123 @@ async def security_headers(request: Request, call_next):
     resp.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=(self)")
     resp.headers.setdefault("Cache-Control", "no-store")
     return resp
+
+# In-memory fixed-window rate limits (single free-tier instance; the DB-backed
+# per-email login backoff in routers/auth.py remains the stricter control).
+# Limits are per client IP per minute and deliberately generous for shared
+# NAT / recruiter traffic: they stop burst abuse of expensive or
+# unauthenticated endpoints, not normal use.
+_RATE_RULES = [
+    (("POST", "/api/v1/auth/login"), "auth", 120),
+    (("POST", "/api/v1/auth/register"), "auth", 120),
+    (("POST", "/api/v1/auth/mfa/challenge"), "auth", 120),
+    (("POST", "/api/v1/auth/refresh"), "auth", 120),
+    (("POST", "/api/v1/billing/checkout"), "billing", 30),
+    (("POST", "/api/v1/billing/portal"), "billing", 30),
+    (("POST", "/api/v1/billing/razorpay/order"), "billing", 30),
+    (("POST", "/api/v1/billing/razorpay/verify"), "billing", 30),
+    (("POST", "/api/v1/billing/webhook"), "webhook", 120),
+    (("POST", "/api/v1/billing/razorpay/webhook"), "webhook", 120),
+    (("POST", "/api/v1/incidents/sweep"), "expensive", 60),
+    (("GET", "/api/v1/audit/verify"), "expensive", 60),
+]
+_rate_buckets: dict[str, tuple[float, int]] = {}
+
+def _rate_limit_for(method: str, path: str) -> tuple[str, int] | None:
+    for (m, p), bucket, limit in _RATE_RULES:
+        if method == m and path == p:
+            return bucket, limit
+    if method == "POST" and path.startswith("/api/v1/ingest/"):
+        return "ingest", 600
+    if method == "POST" and path.endswith("/bundle"):
+        return "expensive", 60
+    if method == "POST" and "/auth/mfa/totp/" in path:
+        return "auth", 120
+    return None
+
+def _client_ip(scope) -> str:
+    if settings.trust_proxy:
+        for name, value in scope.get("headers", []):
+            if name == b"x-forwarded-for" and value:
+                return value.decode("latin-1").split(",")[0].strip()
+    client = scope.get("client")
+    return client[0] if client else "unknown"
+
+class BodyAndRateLimitMiddleware:
+    """Pure-ASGI guard: (1) enforce MAX_BODY_BYTES on the actual streamed
+    body, not just Content-Length (chunked requests have no length header
+    and previously bypassed the cap); (2) per-IP rate limits above.
+    Bodies are buffered up to the cap and replayed — every endpoint here
+    takes small JSON, so this is not a streaming-upload path."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def _reject(self, scope, send, status, detail, code, extra=None):
+        resp = JSONResponse(status_code=status,
+                            content={"detail": detail, "code": code})
+        resp.headers["Content-Security-Policy"] = \
+            "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+        resp.headers["X-Content-Type-Options"] = "nosniff"
+        resp.headers["X-Frame-Options"] = "DENY"
+        resp.headers["Cache-Control"] = "no-store"
+        for k, v in (extra or {}).items():
+            resp.headers[k] = v
+        await resp(scope, _empty_receive, send)
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") != "http":
+            return await self.app(scope, receive, send)
+        method, path = scope.get("method", ""), scope.get("path", "")
+        rule = _rate_limit_for(method, path)
+        if rule is not None:
+            bucket, limit = rule
+            now = time.monotonic()
+            if len(_rate_buckets) > 10000:  # bound memory under IP churn
+                for k in [k for k, (start, _) in _rate_buckets.items()
+                          if now - start >= 60]:
+                    del _rate_buckets[k]
+            key = f"{bucket}|{_client_ip(scope)}"
+            start, count = _rate_buckets.get(key, (now, 0))
+            if now - start >= 60:
+                start, count = now, 0
+            count += 1
+            _rate_buckets[key] = (start, count)
+            if count > limit:
+                retry = max(1, int(60 - (now - start)))
+                return await self._reject(
+                    scope, send, 429, "Too many requests; try again later",
+                    "rate_limited", {"Retry-After": str(retry)})
+        if method not in ("POST", "PUT", "PATCH", "DELETE"):
+            return await self.app(scope, receive, send)
+        messages, total = [], 0
+        while True:
+            message = await receive()
+            messages.append(message)
+            if message["type"] == "http.request":
+                total += len(message.get("body", b""))
+                if total > MAX_BODY_BYTES:
+                    return await self._reject(
+                        scope, send, 413, "Request body too large",
+                        "payload_too_large")
+                if not message.get("more_body"):
+                    break
+            else:  # http.disconnect etc.
+                break
+        replay = iter(messages)
+
+        async def _replay():
+            try:
+                return next(replay)
+            except StopIteration:
+                return {"type": "http.disconnect"}
+
+        return await self.app(scope, _replay, send)
+
+async def _empty_receive():
+    return {"type": "http.disconnect"}
+
+app.add_middleware(BodyAndRateLimitMiddleware)
 
 @app.exception_handler(ApiError)
 async def api_error_handler(_: Request, exc: ApiError):

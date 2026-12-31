@@ -1,6 +1,15 @@
 # FieldPulse FDE — Security
 
-Threat model and controls. FieldPulse is a multi-tenant B2B SaaS control plane
+Threat model and controls.
+
+## Reporting
+
+Report suspected vulnerabilities privately to the repository owner via
+GitHub (Security tab / private vulnerability reporting on
+`Ashith-1326/FieldPulse-FDE`) — do not open a public issue with exploit
+details, and never include real secrets, tokens, or another tenant's data
+in a report. This is a student portfolio deployment on free-tier hosting:
+best-effort fixes, no SLA or bounty. FieldPulse is a multi-tenant B2B SaaS control plane
 (client environments, runbook/rollback state machine, incident triage, signed
 evidence bundles, INR billing via Razorpay with Stripe secondary).
 
@@ -33,6 +42,13 @@ CSRF, and prompt-injection payloads embedded in telemetry/log/ticket text.
 - Login rate limiting: progressive backoff per sha256(IP|email) — lockouts
   from the 4th failure, doubling to a 15-minute cap; generic
   "invalid email or password" errors (no account enumeration in the message).
+  The same backoff guards MFA challenge, TOTP enrollment verification, and
+  MFA disable. On top of that, an in-memory per-IP fixed-window limiter
+  (single free-tier instance) caps burst abuse: auth endpoints 120/min,
+  billing checkout/order/verify 30/min, provider webhooks 120/min, ingest
+  600/min, sweep/bundle/audit-verify 60/min (429 + `Retry-After`).
+- Request bodies are capped at 512 KiB on the actual streamed bytes
+  (chunked requests without `Content-Length` included), not just the header.
 - **TOTP MFA** (RFC 6238): enroll/verify/disable in Settings, secret stored
   AES-256-GCM encrypted, 8 single-use recovery codes shown once and stored
   hashed, login challenge step (`mfa_required` + 5-minute challenge token).
@@ -137,6 +153,19 @@ any model.
 `STRIPE_*`, `APP_URL`, `ENVIRONMENT=production`, `COOKIE_SECURE=true`,
 `TRUST_PROXY=true` (Render), optional `HIBP_CHECK=1`. Web build-time:
 `API_INTERNAL_URL` / `NEXT_PUBLIC_API_URL` (API origin for the rewrite proxy).
+
+## Public sandbox
+
+The seeded Sandbox Tenant demo login is public by design (owner role, sample
+data, labelled `sandbox: true`). To stop a visitor locking recruiters out or
+mutating shared state, sandbox orgs are blocked (403 `sandbox_restricted`)
+from: MFA enroll/verify/disable, logout-all, member create/role-change/
+remove, billing checkout/portal/order/verify and billing-profile edits, and
+deleting seeded environments. Normal console flows (environments,
+deployments, incidents, API keys, ingest) still work in the sandbox;
+registering a real organization unlocks the blocked flows. Other sandbox
+data can still be vandalised by visitors — treat it as ephemeral sample
+data, never put real data in it.
 
 ## Honest limits
 

@@ -22,6 +22,17 @@ from app.security import hash_password, new_api_key, password_policy_error
 
 router = APIRouter(tags=["admin"])
 
+def _forbid_sandbox(p: Principal) -> None:
+    # Public Sandbox Tenant login (owner role, by design for recruiters):
+    # billing mutations and member management are blocked there so a visitor
+    # cannot create real payment orders, rewrite the demo billing profile,
+    # add themselves as owner, or remove the demo owner and lock the demo.
+    # Read-only billing/members views and normal console flows still work.
+    if p.org.sandbox:
+        raise ApiError(403, "Not available in the public Sandbox Tenant; "
+                            "register your own organization to use this",
+                       "sandbox_restricted")
+
 def invoice_out(i: Invoice) -> dict:
     return {"id": i.id, "number": i.number, "amount_paise": i.amount_paise,
             "currency": i.currency or "INR", "subtotal_paise": i.subtotal_paise,
@@ -68,6 +79,7 @@ def _require_billing() -> None:
 async def checkout(body: CheckoutIn, session: AsyncSession = Depends(get_session), p: Principal = Depends(get_principal),
                    idempotency_key: str | None = Header(default=None)):
     require_human_approve(p)
+    _forbid_sandbox(p)
     if not body.confirm:
         raise ApiError(400, "confirm=true required", "confirmation_required")
     if body.plan not in PLAN_MAP:
@@ -101,6 +113,7 @@ async def checkout(body: CheckoutIn, session: AsyncSession = Depends(get_session
 @router.post("/billing/portal")
 async def portal(body: PortalIn, session: AsyncSession = Depends(get_session), p: Principal = Depends(get_principal)):
     require_human_approve(p)
+    _forbid_sandbox(p)
     if not body.confirm:
         raise ApiError(400, "confirm=true required", "confirmation_required")
     _require_billing()
@@ -225,6 +238,7 @@ class BillingProfileIn(StrictModel):
 @router.put("/billing/profile")
 async def billing_profile(body: BillingProfileIn, session: AsyncSession = Depends(get_session), p: Principal = Depends(get_principal)):
     require_human_approve(p)
+    _forbid_sandbox(p)
     if body.gstin and not GSTIN_RE.match(body.gstin.strip().upper()):
         raise ApiError(422, "Invalid GSTIN format", "validation_error")
     if body.phone and not PHONE_RE.match(body.phone.strip()):
@@ -280,6 +294,7 @@ async def _activate_plan(session, org: Org, plan: str, provider: str,
 @router.post("/billing/razorpay/order")
 async def razorpay_order(body: CheckoutIn, session: AsyncSession = Depends(get_session), p: Principal = Depends(get_principal), idempotency_key: str | None = Header(default=None)):
     require_human_approve(p)
+    _forbid_sandbox(p)
     if idempotency_key and len(idempotency_key) > 200:
         raise ApiError(422, "Idempotency-Key too long", "validation_error")
     if not body.confirm:
@@ -313,6 +328,7 @@ class RazorpayVerifyIn(StrictModel):
 @router.post("/billing/razorpay/verify")
 async def razorpay_verify(body: RazorpayVerifyIn, session: AsyncSession = Depends(get_session), p: Principal = Depends(get_principal)):
     require_human_approve(p)
+    _forbid_sandbox(p)
     if body.plan not in PLAN_MAP:
         raise ApiError(422, "plan must be starter|growth|enterprise", "validation_error")
     _require_razorpay()
@@ -410,6 +426,7 @@ async def list_members(session: AsyncSession = Depends(get_session), p: Principa
 @router.post("/members", status_code=201)
 async def create_member(body: MemberIn, session: AsyncSession = Depends(get_session), p: Principal = Depends(get_principal)):
     require_owner(p)
+    _forbid_sandbox(p)
     if body.role not in ROLES:
         raise ApiError(422, "role must be owner|fde|client_admin|viewer", "validation_error")
     email = body.email.strip().lower()
@@ -453,6 +470,7 @@ async def _owner_count(session, org_id) -> int:
 async def patch_member(user_id: str, body: MemberPatch,
                        session: AsyncSession = Depends(get_session), p: Principal = Depends(get_principal)):
     require_owner(p)
+    _forbid_sandbox(p)
     if body.role not in ROLES:
         raise ApiError(422, "role must be owner|fde|client_admin|viewer", "validation_error")
     await lock_org(session, p.org.id)
@@ -470,6 +488,7 @@ async def patch_member(user_id: str, body: MemberPatch,
 async def delete_member(user_id: str, confirm: bool = Query(default=False),
                         session: AsyncSession = Depends(get_session), p: Principal = Depends(get_principal)):
     require_owner(p)
+    _forbid_sandbox(p)
     if not confirm:
         raise ApiError(400, "confirm=true required", "confirmation_required")
     await lock_org(session, p.org.id)
